@@ -510,22 +510,28 @@ async function handleClientMessage(
     } catch (error) {
       if (error instanceof XViewerIdentityError) {
         const details = error.failureDetails;
+        const responseShape = error.responseShape;
         const diagnostic = [
           `kind=${error.code}`,
-          details?.upstreamStatus ? `http=${details.upstreamStatus}` : undefined,
+          details?.upstreamStatus || responseShape?.httpStatus
+            ? `http=${details?.upstreamStatus ?? responseShape?.httpStatus}`
+            : undefined,
           details?.upstreamCode ? `x_code=${details.upstreamCode}` : undefined,
           details?.transportCode ? `transport=${details.transportCode}` : undefined,
-          error.responseShape
-            ? `nodes=${error.responseShape.presentNodes.join(",") || "none"}`
+          responseShape
+            ? `data_fields=${responseShape.payloadFieldNames.join(",") || "none"}`
             : undefined,
-          error.responseShape
-            ? `id_fields=${error.responseShape.presentIdFields.join(",") || "none"}`
+          responseShape
+            ? `nodes=${responseShape.presentNodes.join(",") || "none"}`
             : undefined,
-          error.responseShape
-            ? `username_fields=${error.responseShape.presentUsernameFields.join(",") || "none"}`
+          responseShape
+            ? `id_fields=${responseShape.presentIdFields.join(",") || "none"}`
             : undefined,
-          error.responseShape
-            ? `graphql_errors=${error.responseShape.graphqlErrorCount}`
+          responseShape
+            ? `username_fields=${responseShape.presentUsernameFields.join(",") || "none"}`
+            : undefined,
+          responseShape
+            ? `graphql_errors=${responseShape.graphqlErrorCount}`
             : undefined,
         ].filter(Boolean).join(" ");
         process.stderr.write(

@@ -13,6 +13,8 @@ export interface XViewerFailureDetails {
 }
 
 export interface XViewerResponseShape {
+  httpStatus?: number;
+  payloadFieldNames: string[];
   presentNodes: string[];
   presentIdFields: string[];
   presentUsernameFields: string[];
@@ -71,6 +73,7 @@ function safeFailureDetails(error: unknown): XViewerFailureDetails {
 function responseShape(response: unknown): XViewerResponseShape {
   const responseObject = object(response);
   const payload = object(responseObject?.data);
+  const status = responseObject?.status;
   const viewer = object(payload?.viewer);
   const userResults = object(viewer?.user_results);
   const nestedResult = object(userResults?.result);
@@ -100,6 +103,15 @@ function responseShape(response: unknown): XViewerResponseShape {
   ];
 
   return {
+    ...(typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599
+      ? { httpStatus: status }
+      : {}),
+    payloadFieldNames: payload
+      ? Object.keys(payload)
+          .filter((field) => /^[A-Za-z_][A-Za-z0-9_]{0,47}$/.test(field))
+          .sort()
+          .slice(0, 24)
+      : [],
     presentNodes,
     presentIdFields: ["rest_id", "id_str", "id"]
       .filter((field) => hasStringField(result, field)),
