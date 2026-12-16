@@ -14,7 +14,8 @@ export interface XViewerFailureDetails {
 
 export interface XViewerResponseShape {
   httpStatus?: number;
-  payloadFieldNames: string[];
+  responseBodyFieldNames: string[];
+  graphqlDataFieldNames: string[];
   presentNodes: string[];
   presentIdFields: string[];
   presentUsernameFields: string[];
@@ -40,6 +41,15 @@ function object(value: unknown): Record<string, unknown> | undefined {
 
 function stringValue(...values: unknown[]): string | undefined {
   return values.find((value): value is string => typeof value === "string" && value.length > 0);
+}
+
+function safeFieldNames(value: Record<string, unknown> | undefined): string[] {
+  return value
+    ? Object.keys(value)
+        .filter((field) => /^[A-Za-z_][A-Za-z0-9_]{0,47}$/.test(field))
+        .sort()
+        .slice(0, 24)
+    : [];
 }
 
 function safeFailureDetails(error: unknown): XViewerFailureDetails {
@@ -72,7 +82,9 @@ function safeFailureDetails(error: unknown): XViewerFailureDetails {
 
 function responseShape(response: unknown): XViewerResponseShape {
   const responseObject = object(response);
-  const payload = object(responseObject?.data);
+  const responseBody = object(responseObject?.data);
+  const graphqlData = object(responseBody?.data);
+  const payload = graphqlData ?? responseBody;
   const status = responseObject?.status;
   const viewer = object(payload?.viewer);
   const userResults = object(viewer?.user_results);
@@ -84,7 +96,8 @@ function responseShape(response: unknown): XViewerResponseShape {
   const hasStringField = (value: Record<string, unknown> | undefined, field: string) =>
     typeof value?.[field] === "string" && value[field].length > 0;
   const presentNodes: string[] = [];
-  if (payload) presentNodes.push("data");
+  if (responseBody) presentNodes.push("response_body");
+  if (graphqlData) presentNodes.push("graphql_data");
   if (viewer) presentNodes.push("viewer");
   if (userResults) presentNodes.push("user_results");
   if (nestedResult) presentNodes.push("user_results.result");
@@ -106,19 +119,19 @@ function responseShape(response: unknown): XViewerResponseShape {
     ...(typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599
       ? { httpStatus: status }
       : {}),
-    payloadFieldNames: payload
-      ? Object.keys(payload)
-          .filter((field) => /^[A-Za-z_][A-Za-z0-9_]{0,47}$/.test(field))
-          .sort()
-          .slice(0, 24)
-      : [],
+    responseBodyFieldNames: safeFieldNames(responseBody),
+    graphqlDataFieldNames: safeFieldNames(graphqlData),
     presentNodes,
     presentIdFields: ["rest_id", "id_str", "id"]
       .filter((field) => hasStringField(result, field)),
     presentUsernameFields: usernameCandidates
       .filter((entry) => hasStringField(entry[1], entry[2]))
       .map((entry) => entry[0]),
-    graphqlErrorCount: Array.isArray(payload?.errors) ? payload.errors.length : 0,
+    graphqlErrorCount: Array.isArray(responseBody?.errors)
+      ? responseBody.errors.length
+      : Array.isArray(payload?.errors)
+        ? payload.errors.length
+        : 0,
   };
 }
 
@@ -139,7 +152,8 @@ export async function identifyXViewer(
   }
 
   const responseObject = object(response);
-  const payload = object(responseObject?.data);
+  const responseBody = object(responseObject?.data);
+  const payload = object(responseBody?.data) ?? responseBody;
   const viewer = object(payload?.viewer);
   const userResults = object(viewer?.user_results);
   const result = object(userResults?.result) ?? object(viewer?.user);

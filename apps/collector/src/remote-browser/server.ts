@@ -519,7 +519,10 @@ async function handleClientMessage(
           details?.upstreamCode ? `x_code=${details.upstreamCode}` : undefined,
           details?.transportCode ? `transport=${details.transportCode}` : undefined,
           responseShape
-            ? `data_fields=${responseShape.payloadFieldNames.join(",") || "none"}`
+            ? `body_fields=${responseShape.responseBodyFieldNames.join(",") || "none"}`
+            : undefined,
+          responseShape
+            ? `graphql_data_fields=${responseShape.graphqlDataFieldNames.join(",") || "none"}`
             : undefined,
           responseShape
             ? `nodes=${responseShape.presentNodes.join(",") || "none"}`
