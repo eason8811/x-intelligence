@@ -15,6 +15,7 @@ export interface ClassificationBatchResult {
   claimed: number;
   classified: number;
   failed: number;
+  failureReasons: Array<{ code: string; count: number }>;
 }
 
 export async function classifyPendingBatch(
@@ -26,6 +27,7 @@ export async function classifyPendingBatch(
   const posts = await claimPendingClassifications(db, limit, retryFailed);
   let classified = 0;
   let failed = 0;
+  const failureCounts = new Map<string, number>();
 
   for (const { post, attemptNumber } of posts) {
     const request = classifier.prepareRequest(post);
@@ -51,14 +53,15 @@ export async function classifyPendingBatch(
       result = classifier.parseResponse(responseSnapshot);
       validateClassification(result);
     } catch (error) {
+      const errorCode = getSafeFailureCode(error);
       await failPostClassificationAttempt(db, {
         attemptId,
         postId: post.id,
-        errorCode:
-          error instanceof ClassifierError ? error.code : "CLASSIFIER_FAILED",
+        errorCode,
         modelReturned: getResponseModel(responseSnapshot),
         responseSnapshot,
       });
+      failureCounts.set(errorCode, (failureCounts.get(errorCode) ?? 0) + 1);
       failed++;
       continue;
     }
@@ -73,7 +76,34 @@ export async function classifyPendingBatch(
     classified++;
   }
 
-  return { claimed: posts.length, classified, failed };
+  return {
+    claimed: posts.length,
+    classified,
+    failed,
+    failureReasons: [...failureCounts.entries()]
+      .map(([code, count]) => ({ code, count }))
+      .sort((left, right) => left.code.localeCompare(right.code)),
+  };
+}
+
+function getSafeFailureCode(error: unknown): string {
+  if (!(error instanceof ClassifierError)) return "CLASSIFIER_FAILED";
+  const diagnostics = error.diagnostics;
+  if (
+    typeof diagnostics?.httpStatus === "number" &&
+    Number.isInteger(diagnostics.httpStatus) &&
+    diagnostics.httpStatus >= 100 &&
+    diagnostics.httpStatus <= 599
+  ) {
+    return `${error.code}_HTTP_${diagnostics.httpStatus}`;
+  }
+  if (
+    typeof diagnostics?.transportCode === "string" &&
+    /^[A-Z0-9_]{1,48}$/.test(diagnostics.transportCode)
+  ) {
+    return `${error.code}_TRANSPORT_${diagnostics.transportCode}`;
+  }
+  return error.code;
 }
 
 function getResponseModel(response: unknown): string | null {

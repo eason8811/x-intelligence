@@ -86,8 +86,13 @@ async function main(): Promise<void> {
       count,
       retryFailed,
     );
+    const failureSummary = result.failureReasons.length
+      ? `；失败原因：${result.failureReasons
+          .map(({ code, count: failureCount }) => `${code} × ${failureCount}`)
+          .join("，")}`
+      : "";
     console.log(
-      `分类批次完成：认领 ${result.claimed} 条，成功 ${result.classified} 条，失败 ${result.failed} 条；超时遗留记录转为 FAILED：${staleFailed} 条。`,
+      `分类批次完成：认领 ${result.claimed} 条，成功 ${result.classified} 条，失败 ${result.failed} 条；超时遗留记录转为 FAILED：${staleFailed} 条${failureSummary}。`,
     );
     if (result.failed > 0) process.exitCode = 1;
   } finally {

@@ -26,8 +26,16 @@ export type ClassifierErrorCode =
   | "INVALID_RESPONSE"
   | "TIMEOUT";
 
+export interface ClassifierErrorDiagnostics {
+  httpStatus?: number;
+  transportCode?: string;
+}
+
 export class ClassifierError extends Error {
-  constructor(public readonly code: ClassifierErrorCode) {
+  constructor(
+    public readonly code: ClassifierErrorCode,
+    public readonly diagnostics?: ClassifierErrorDiagnostics,
+  ) {
     super(code);
     this.name = "ClassifierError";
   }

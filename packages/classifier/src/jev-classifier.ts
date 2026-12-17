@@ -13,6 +13,16 @@ import {
 
 const API_URL = "https://api.typesafe.ai/v1/systemone";
 const REQUEST_TIMEOUT_MS = 30_000;
+const SAFE_TRANSPORT_CODES = new Set([
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "ECONNREFUSED",
+  "EAI_AGAIN",
+  "ENOTFOUND",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_SOCKET",
+]);
 const RELEVANCE_LEVELS = [
   "Not useful in a general information feed",
   "Only slightly useful or mostly incidental",
@@ -132,12 +142,14 @@ export class JevPostClassifier implements PostClassifier {
 
       if (!response.ok) {
         if (response.status === 429) {
-          throw new ClassifierError("RATE_LIMITED");
+          throw new ClassifierError("RATE_LIMITED", { httpStatus: response.status });
         }
         if (response.status === 529 || response.status >= 500) {
-          throw new ClassifierError("PROVIDER_UNAVAILABLE");
+          throw new ClassifierError("PROVIDER_UNAVAILABLE", {
+            httpStatus: response.status,
+          });
         }
-        throw new ClassifierError("REQUEST_FAILED");
+        throw new ClassifierError("REQUEST_FAILED", { httpStatus: response.status });
       }
 
       try {
@@ -149,7 +161,10 @@ export class JevPostClassifier implements PostClassifier {
       }
     } catch (error) {
       if (error instanceof ClassifierError) throw error;
-      throw new ClassifierError(timedOut ? "TIMEOUT" : "REQUEST_FAILED");
+      throw new ClassifierError(
+        timedOut ? "TIMEOUT" : "REQUEST_FAILED",
+        timedOut ? undefined : safeTransportDiagnostic(error),
+      );
     } finally {
       clearTimeout(timer);
     }
@@ -158,6 +173,28 @@ export class JevPostClassifier implements PostClassifier {
   parseResponse(response: unknown): PostClassification {
     return toPostClassification(parseJevResponse(response));
   }
+}
+
+function safeTransportDiagnostic(error: unknown): { transportCode?: string } | undefined {
+  let current = error;
+  for (let depth = 0; depth < 3; depth++) {
+    if (
+      current === null ||
+      typeof current !== "object" ||
+      Array.isArray(current)
+    ) {
+      return undefined;
+    }
+    const record = current as Record<string, unknown>;
+    if (
+      typeof record.code === "string" &&
+      SAFE_TRANSPORT_CODES.has(record.code)
+    ) {
+      return { transportCode: record.code };
+    }
+    current = record.cause;
+  }
+  return undefined;
 }
 
 function buildQuestions(): Record<string, Question> {
