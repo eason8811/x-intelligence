@@ -26,8 +26,9 @@ export async function classifyAccountBatch(
   limit: number,
   mode: "pending" | "failed",
   onProgress?: (progress: ClassificationBatchResult) => void,
+  feedRunId?: string,
 ): Promise<ClassificationBatchResult> {
-  const posts = await claimAccountClassifications(db, xAccountId, limit, mode);
+  const posts = await claimAccountClassifications(db, xAccountId, limit, mode, feedRunId);
   let processed = 0;
   let classified = 0;
   let failed = 0;

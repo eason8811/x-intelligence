@@ -533,27 +533,44 @@ export async function claimAccountClassifications(
   xAccountId: string,
   limit: number,
   mode: AccountClassificationMode,
+  feedRunId?: string,
 ): Promise<ClaimedClassification[]> {
   if (!Number.isInteger(limit) || limit < 1 || limit > 20) {
     throw new RangeError("classification limit must be 1..20");
   }
   if (!xAccountId.trim()) throw new RangeError("xAccountId is required");
+  if (feedRunId !== undefined && !feedRunId.trim()) {
+    throw new RangeError("feedRunId must not be empty");
+  }
 
   const eligibleStatus = mode === "failed" ? "FAILED" : "PENDING";
   return db.transaction(async (tx) => {
+    const accountObservation = sql`EXISTS (
+      SELECT 1
+      FROM ${schema.feedObservation}
+      INNER JOIN ${schema.feedRun}
+        ON ${schema.feedRun.id} = ${schema.feedObservation.runId}
+      WHERE ${schema.feedObservation.postId} = ${schema.postClassification.postId}
+        AND ${schema.feedRun.xAccountId} = ${xAccountId}
+    )`;
+    const runObservation = feedRunId === undefined
+      ? undefined
+      : sql`EXISTS (
+        SELECT 1
+        FROM ${schema.feedObservation}
+        INNER JOIN ${schema.feedRun}
+          ON ${schema.feedRun.id} = ${schema.feedObservation.runId}
+        WHERE ${schema.feedObservation.postId} = ${schema.postClassification.postId}
+          AND ${schema.feedObservation.runId} = ${feedRunId}
+          AND ${schema.feedRun.xAccountId} = ${xAccountId}
+      )`;
     const candidates = await tx
       .select({ postId: schema.postClassification.postId })
       .from(schema.postClassification)
       .where(and(
         eq(schema.postClassification.status, eligibleStatus),
-        sql`EXISTS (
-          SELECT 1
-          FROM ${schema.feedObservation}
-          INNER JOIN ${schema.feedRun}
-            ON ${schema.feedRun.id} = ${schema.feedObservation.runId}
-          WHERE ${schema.feedObservation.postId} = ${schema.postClassification.postId}
-            AND ${schema.feedRun.xAccountId} = ${xAccountId}
-        )`,
+        accountObservation,
+        runObservation,
       ))
       .orderBy(
         sql`(

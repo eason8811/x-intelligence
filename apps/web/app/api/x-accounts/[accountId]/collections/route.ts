@@ -55,9 +55,23 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
   if (!validAccountId(accountId)) {
     return Response.json({ code: "ACCOUNT_NOT_FOUND" }, { status: 404 });
   }
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return Response.json({ code: "INVALID_REQUEST" }, { status: 400 });
+  }
+  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+    return Response.json({ code: "INVALID_REQUEST" }, { status: 400 });
+  }
+  const classifyAfterCollection = (body as Record<string, unknown>).classifyAfterCollection;
+  if (classifyAfterCollection !== undefined && typeof classifyAfterCollection !== "boolean") {
+    return Response.json({ code: "INVALID_REQUEST" }, { status: 400 });
+  }
   return collectorRequest("/internal/collections", {
     userId: session.user.id,
     accountId,
+    classifyAfterCollection: classifyAfterCollection ?? false,
   });
 }
 

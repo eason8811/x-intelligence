@@ -90,6 +90,7 @@ interface StartBindingRequest {
 interface StartCollectionRequest {
   userId: string;
   accountId: string;
+  classifyAfterCollection?: boolean;
 }
 
 interface StartClassificationRequest {
@@ -102,8 +103,16 @@ interface CollectionJob {
   id: string;
   userId: string;
   accountId: string;
-  status: "RUNNING" | "SUCCESS" | "FAILED";
+  status: "RUNNING" | "SUCCESS" | "PARTIAL" | "FAILED";
+  phase: "COLLECTING" | "CLASSIFYING" | "COMPLETED";
+  classifyAfterCollection: boolean;
   collectedCount?: number;
+  classificationClaimed: number;
+  classificationProcessed: number;
+  classificationSucceeded: number;
+  classificationFailed: number;
+  classificationFailureReasons: Array<{ code: string; count: number }>;
+  classificationErrorCode?: string;
   errorCode?: string;
   createdAt: number;
 }
@@ -382,7 +391,8 @@ function isStartCollectionRequest(value: unknown): value is StartCollectionReque
   const record = value as Record<string, unknown>;
   return typeof record.userId === "string" && record.userId.length > 0 &&
     record.userId.length <= 128 && typeof record.accountId === "string" &&
-    record.accountId.length > 0 && record.accountId.length <= 128;
+    record.accountId.length > 0 && record.accountId.length <= 128 &&
+    (record.classifyAfterCollection === undefined || typeof record.classifyAfterCollection === "boolean");
 }
 
 function cleanupExpiredCollectionJobs(): void {
@@ -457,22 +467,39 @@ async function runClassificationJob(job: ClassificationJob): Promise<void> {
     job.remainingCounts = await getXAccountClassificationCounts(connection.db, account.id);
     job.status = "SUCCESS";
   } catch (error) {
-    if (error instanceof Error && [
-      "ACCOUNT_NOT_FOUND",
-      "DATABASE_CONFIG_MISSING",
-      "JEV_API_KEY_MISSING",
-    ].includes(error.message)) {
-      job.errorCode = error.message;
-    } else if (error instanceof ClassifierError && error.code === "CONFIG_MISSING") {
-      job.errorCode = "CLASSIFIER_CONFIGURATION_INVALID";
-    } else {
-      job.errorCode = "CLASSIFICATION_JOB_FAILED";
-    }
+    job.errorCode = classificationJobErrorCode(error);
     job.status = "FAILED";
   } finally {
     activeClassificationAccountIds.delete(job.accountId);
     await connection?.pool.end().catch(() => undefined);
   }
+}
+
+function classificationJobErrorCode(error: unknown): string {
+  if (error instanceof Error && [
+    "ACCOUNT_NOT_FOUND",
+    "DATABASE_CONFIG_MISSING",
+    "JEV_API_KEY_MISSING",
+  ].includes(error.message)) {
+    return error.message;
+  }
+  if (error instanceof ClassifierError && error.code === "CONFIG_MISSING") {
+    return "CLASSIFIER_CONFIGURATION_INVALID";
+  }
+  return "CLASSIFICATION_JOB_FAILED";
+}
+
+function mergeFailureReasons(
+  first: Array<{ code: string; count: number }>,
+  second: Array<{ code: string; count: number }>,
+): Array<{ code: string; count: number }> {
+  const counts = new Map(first.map(({ code, count }) => [code, count]));
+  for (const { code, count } of second) {
+    counts.set(code, (counts.get(code) ?? 0) + count);
+  }
+  return [...counts.entries()]
+    .map(([code, count]) => ({ code, count }))
+    .sort((left, right) => left.code.localeCompare(right.code));
 }
 
 function collectionErrorCode(error: unknown): string {
@@ -491,14 +518,33 @@ async function runCollectionJob(job: CollectionJob): Promise<void> {
   if (activeCollectionAccountIds.has(job.accountId)) {
     job.status = "FAILED";
     job.errorCode = "COLLECTION_ALREADY_RUNNING";
+    job.phase = "COMPLETED";
+    return;
+  }
+  if (job.classifyAfterCollection && activeClassificationAccountIds.has(job.accountId)) {
+    job.status = "FAILED";
+    job.errorCode = "CLASSIFICATION_ALREADY_RUNNING";
+    job.phase = "COMPLETED";
     return;
   }
   activeCollectionAccountIds.add(job.accountId);
+  if (job.classifyAfterCollection) activeClassificationAccountIds.add(job.accountId);
   const encodedKey = process.env.X_AUTH_ENCRYPTION_KEY?.trim();
+  const apiKey = process.env.JEV_API_KEY?.trim();
   if (!databaseUrl || !encodedKey) {
     job.status = "FAILED";
     job.errorCode = "SERVER_CONFIGURATION_MISSING";
+    job.phase = "COMPLETED";
     activeCollectionAccountIds.delete(job.accountId);
+    if (job.classifyAfterCollection) activeClassificationAccountIds.delete(job.accountId);
+    return;
+  }
+  if (job.classifyAfterCollection && !apiKey) {
+    job.status = "FAILED";
+    job.errorCode = "JEV_API_KEY_MISSING";
+    job.phase = "COMPLETED";
+    activeCollectionAccountIds.delete(job.accountId);
+    activeClassificationAccountIds.delete(job.accountId);
     return;
   }
 
@@ -506,6 +552,9 @@ async function runCollectionJob(job: CollectionJob): Promise<void> {
   const timeout = setTimeout(() => controller.abort(), maximumCollectionMs);
   let connection: ReturnType<typeof createDatabase> | undefined;
   try {
+    const classifier = job.classifyAfterCollection
+      ? new JevPostClassifier(apiKey ?? "", process.env.JEV_MODEL ?? DEFAULT_JEV_MODEL)
+      : undefined;
     connection = createDatabase(databaseUrl);
     const account = await getConnectedXAccountSessionForUser(
       connection.db,
@@ -539,13 +588,59 @@ async function runCollectionJob(job: CollectionJob): Promise<void> {
       account.id,
     );
     job.collectedCount = result.observations.length;
-    job.status = "SUCCESS";
+    clearTimeout(timeout);
+    if (!job.classifyAfterCollection) {
+      job.phase = "COMPLETED";
+      job.status = "SUCCESS";
+      return;
+    }
+
+    job.phase = "CLASSIFYING";
+    if (!classifier) throw new Error("CLASSIFIER_CONFIGURATION_INVALID");
+    while (true) {
+      const baseClaimed = job.classificationClaimed;
+      const baseProcessed = job.classificationProcessed;
+      const baseSucceeded = job.classificationSucceeded;
+      const baseFailed = job.classificationFailed;
+      const baseFailureReasons = job.classificationFailureReasons;
+      const batch = await classifyAccountBatch(
+        connection.db,
+        classifier,
+        account.id,
+        classificationBatchLimit,
+        "pending",
+        (progress) => {
+          job.classificationClaimed = baseClaimed + progress.claimed;
+          job.classificationProcessed = baseProcessed + progress.processed;
+          job.classificationSucceeded = baseSucceeded + progress.classified;
+          job.classificationFailed = baseFailed + progress.failed;
+          job.classificationFailureReasons = mergeFailureReasons(
+            baseFailureReasons,
+            progress.failureReasons,
+          );
+        },
+        result.runId,
+      );
+      if (batch.claimed === 0) break;
+    }
+    job.phase = "COMPLETED";
+    job.status = job.classificationFailed > 0 ? "PARTIAL" : "SUCCESS";
   } catch (error) {
-    job.errorCode = collectionErrorCode(error);
-    job.status = "FAILED";
+    if (job.phase === "CLASSIFYING") {
+      job.classificationErrorCode = classificationJobErrorCode(error);
+      job.status = "PARTIAL";
+    } else if (error instanceof ClassifierError && error.code === "CONFIG_MISSING") {
+      job.errorCode = "CLASSIFIER_CONFIGURATION_INVALID";
+      job.status = "FAILED";
+    } else {
+      job.errorCode = collectionErrorCode(error);
+      job.status = "FAILED";
+    }
+    job.phase = "COMPLETED";
   } finally {
     clearTimeout(timeout);
     activeCollectionAccountIds.delete(job.accountId);
+    if (job.classifyAfterCollection) activeClassificationAccountIds.delete(job.accountId);
     await connection?.pool.end().catch(() => undefined);
   }
 }
@@ -853,7 +948,14 @@ async function handleInternalRequest(
     sendJson(response, 200, {
       jobId: job.id,
       status: job.status,
+      phase: job.phase,
       collectedCount: job.collectedCount,
+      classificationClaimed: job.classificationClaimed,
+      classificationProcessed: job.classificationProcessed,
+      classificationSucceeded: job.classificationSucceeded,
+      classificationFailed: job.classificationFailed,
+      classificationFailureReasons: job.classificationFailureReasons,
+      classificationErrorCode: job.classificationErrorCode,
       errorCode: job.errorCode,
     });
     return;
@@ -876,16 +978,27 @@ async function handleInternalRequest(
       sendJson(response, 409, { code: "COLLECTION_ALREADY_RUNNING" });
       return;
     }
+    if (body.classifyAfterCollection && activeClassificationAccountIds.has(body.accountId)) {
+      sendJson(response, 409, { code: "CLASSIFICATION_ALREADY_RUNNING" });
+      return;
+    }
     const job: CollectionJob = {
       id: randomUUID(),
       userId: body.userId,
       accountId: body.accountId,
       status: "RUNNING",
+      phase: "COLLECTING",
+      classifyAfterCollection: body.classifyAfterCollection ?? false,
+      classificationClaimed: 0,
+      classificationProcessed: 0,
+      classificationSucceeded: 0,
+      classificationFailed: 0,
+      classificationFailureReasons: [],
       createdAt: Date.now(),
     };
     collectionJobs.set(job.id, job);
     void runCollectionJob(job);
-    sendJson(response, 202, { jobId: job.id, status: job.status });
+    sendJson(response, 202, { jobId: job.id, status: job.status, phase: job.phase });
     return;
   }
 

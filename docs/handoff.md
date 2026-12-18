@@ -2052,3 +2052,11 @@ Phase 4 增加 `/dashboard` 与 `/runs` 的只读数据库查询。Dashboard 展
 开发模式的 `remote-browser:dev` 任务透传 `HTTP_PROXY`、`HTTPS_PROXY`、小写代理变量和 `NODE_USE_ENV_PROXY`，以支持 Jev 网络访问所需的启动时代理配置。生产环境需将这些变量设置到 Collector 进程启动环境；`NODE_USE_ENV_PROXY=1` 必须在 Node 进程启动前生效。
 
 本次静态验证：`pnpm typecheck`、`pnpm lint`、`pnpm build` 和 `git diff --check` 通过。未执行数据库、浏览器或 Jev 实际请求验证。接下来使用已绑定账号在 `/settings/accounts` 分别验证待分类批次、失败重试、页面刷新后的任务恢复；核对 `post_classification_attempt` 的新审计记录和 `post_classification` 状态；再用另一个账号确认待分类/失败计数与领取范围只包含其观察到的帖子。若要验证 CLI，先从 `x_account` 读取已连接账号 ID，再运行 `pnpm x:classify --account-id <id> --count 1`。
+
+## Phase 5-D 用户触发的采集并分类（2026-12-18）
+
+已连接账号卡片现在提供独立“采集 For You”和显式“采集并分类”入口。组合入口先创建并保存一次账号隔离的 `feed_run`，再用该运行 ID 领取新观察到且状态仍为 `PENDING` 的帖子；它不会重试旧 `FAILED` 记录，也不会影响该账号其他运行中的待分类帖子。若本次新帖子超过 20 条，Collector 会按每批最多 20 条继续处理直到本次运行没有待领取记录。绑定时首次采集和独立采集仍不调用 Jev。
+
+组合任务状态提供采集/分类阶段、分类处理计数和失败原因。采集失败标记 `FAILED`；采集成功而分类出现失败或分类阶段异常时标记 `PARTIAL`，保留采集数据、已成功分类及审计记录。组合任务需要 Jev API Key；配置缺失时不会先执行采集。同一账号的组合任务会同时占用采集和分类互斥锁。无 schema 或 migration 变更；任务进度仅保存在单个长运行 Collector 的内存中，重启后无法恢复未结束任务的页面进度，但已提交到 PostgreSQL 的数据仍存在。未引入 Cron 或自动调度。
+
+本阶段应验证类型检查、lint、构建和 diff；未执行真实浏览器采集、数据库查询或 Jev 调用。需在配置代理的开发环境中点击“采集并分类”，核对进度阶段、最新 `feed_run` 的 `feed_observation`、该运行帖子对应的 `post_classification_attempt` 和分类状态，并测试 Jev 缺失配置、API 失败及同时启动账号分类时的行为。

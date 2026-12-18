@@ -56,7 +56,7 @@ pnpm db:migrate
 
 真实密钥和浏览器登录态不提交 Git；使用服务端环境变量，不加 NEXT_PUBLIC_ 前缀。当前 X storageState 在写入 PostgreSQL 前用 `X_AUTH_ENCRYPTION_KEY` 进行 AES-256-GCM 加密。
 
-For You 探针 `x:collect:probe` 仍只写本机调试文件；Web 账号页可通过长运行 Collector 将授权账号的帖子写入 PostgreSQL。推荐顺序与 X 页面逐条对应仍未验收。分类与采集分开，用户可在账号页按账号启动 Jev 分类或重试失败记录；当前不自动调用分类，也不接入 Cron。远程绑定浏览器由长运行 Collector 提供，不要求最终用户安装本地助手。
+For You 探针 `x:collect:probe` 仍只写本机调试文件；Web 账号页可通过长运行 Collector 将授权账号的帖子写入 PostgreSQL。推荐顺序与 X 页面逐条对应仍未验收。账号页提供独立采集、独立分类/失败重试，以及用户显式点击的“采集并分类”；组合操作只分类本次采集运行中的待分类帖子。绑定时的首屏采集仍不会调用 Jev，也不接入 Cron。远程绑定浏览器由长运行 Collector 提供，不要求最终用户安装本地助手。
 
 ## 绑定 X 账号
 
@@ -76,4 +76,4 @@ pnpm x:collect:probe --count 5 --pages 1
 pnpm x:classify --account-id <connected-x-account-id> --count 5
 ```
 
-也可以在 `/settings/accounts` 中对已连接账号启动待分类批次或显式重试失败批次；按钮会显示处理进度。Collector 读取 `JEV_API_KEY`、`JEV_MODEL` 和 `DATABASE_URL`，默认模型为 `jev-1.14.0`。请求只发送帖子文本、引用帖文本和语言，不发送帖子 ID、作者、账号名或 URL。命令行按账号领取，`--retry-failed` 只重试该账号观察到的 `FAILED` 记录。若 TypeSafe 请求需经代理，Collector 启动环境需配置 `HTTP_PROXY`/`HTTPS_PROXY` 和 `NODE_USE_ENV_PROXY=1`。数据处理和审计细节见 [分类流程说明](docs/classification.md)。
+也可以在 `/settings/accounts` 中对已连接账号启动待分类批次、显式重试失败批次，或点击“采集并分类”顺序执行一次采集和分类；页面显示当前阶段和分类进度。组合操作只领取本次 `feed_run` 新观察到且仍为 `PENDING` 的帖子，分类失败会显示部分完成，已落库的采集结果会保留。Collector 读取 `JEV_API_KEY`、`JEV_MODEL` 和 `DATABASE_URL`，默认模型为 `jev-1.14.0`。请求只发送帖子文本、引用帖文本和语言，不发送帖子 ID、作者、账号名或 URL。命令行按账号领取，`--retry-failed` 只重试该账号观察到的 `FAILED` 记录。若 TypeSafe 请求需经代理，Collector 启动环境需配置 `HTTP_PROXY`/`HTTPS_PROXY` 和 `NODE_USE_ENV_PROXY=1`。数据处理和审计细节见 [分类流程说明](docs/classification.md)。

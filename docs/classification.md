@@ -1,6 +1,6 @@
 # TypeSafe Jev 分类
 
-分类与采集分开运行。用户可以在 `/settings/accounts` 为已连接 X 账号启动分类批次；长运行 Collector 逐条调用 TypeSafe Jev，并将主题、标签、相关性和实际模型版本写回数据库。采集不会等待分类，当前也不会自动调度分类。
+采集与分类仍可独立运行。用户可以在 `/settings/accounts` 为已连接 X 账号启动分类批次，也可以显式点击“采集并分类”顺序执行两个阶段；绑定时的首屏采集不会调用 Jev，也没有自动调度。长运行 Collector 逐条调用 TypeSafe Jev，并将主题、标签、相关性和实际模型版本写回数据库。
 
 领取和计数都限定在指定 `x_account` 曾观察到的帖子中。`x_post` 与分类结果仍按 X Post ID 全局去重；同一帖子被多个账号观察时，分类结果可以复用，但未观察到该帖的账号不会通过自己的分类按钮触发它。一个账号同一时间只允许一个分类批次。
 
@@ -27,6 +27,14 @@ pnpm x:classify --account-id <connected-x-account-id> --count 5 --retry-failed
 ```
 
 超过一小时仍为 `PROCESSING` 的记录会在同一账号下一次启动分类任务时转为 `FAILED`。分类任务状态和进度暂存在长运行 Collector 的内存中；页面刷新会重新连接该 Collector 实例中的活动任务。帖子分类状态与尝试审计则持久化在 PostgreSQL。当前不自动重试，也未接入 Cron。
+
+## 用户触发的采集并分类
+
+账号卡片上的“采集并分类”会先执行一次 For You 采集，再按刚创建的 `feed_run.id` 领取其中仍为 `PENDING` 的帖子。领取限制在该 X 账号和本次运行，批次上限为 20；如果本次采集超过 20 条，会继续领取后续批次，直到本次运行没有可领取的待分类帖子。既有 `FAILED` 记录不会在这个流程中自动重试，应使用“重试失败”。
+
+Collector 会返回 `COLLECTING`、`CLASSIFYING`、`COMPLETED` 阶段和累积进度。若采集失败，任务标记为 `FAILED`；若采集成功但分类有帖子失败或分类阶段发生错误，标记为 `PARTIAL`，采集数据和已成功的分类仍保留在数据库，用户可用独立分类控件继续处理。组合操作开始前需要配置 Jev API Key；缺少配置时不会启动采集。分类和采集任务在同一账号上互斥，避免并发任务交叉领取。
+
+任务状态保存在长运行 Collector 的内存中，页面通过 Web API 轮询。Collector 重启会丢失尚未结束任务的进度状态，但已写入数据库的运行、观察、分类和审计数据仍会保留；该流程不使用 Cron 或后台自动调度。组合操作会调用 Jev 并产生相应 API 用量。
 
 如果 TypeSafe API 必须经 HTTP 代理访问，启动 Collector 的进程时需提供 `HTTP_PROXY`/`HTTPS_PROXY`（或小写变量）以及 `NODE_USE_ENV_PROXY=1`。`turbo.json` 已将这些变量透传给开发模式下的 `remote-browser:dev` 任务。生产环境需要在 Collector 进程启动环境中配置同样的变量。
 
