@@ -949,6 +949,7 @@ async function handleInternalRequest(
       jobId: job.id,
       status: job.status,
       phase: job.phase,
+      classifyAfterCollection: job.classifyAfterCollection,
       collectedCount: job.collectedCount,
       classificationClaimed: job.classificationClaimed,
       classificationProcessed: job.classificationProcessed,
@@ -998,7 +999,12 @@ async function handleInternalRequest(
     };
     collectionJobs.set(job.id, job);
     void runCollectionJob(job);
-    sendJson(response, 202, { jobId: job.id, status: job.status, phase: job.phase });
+    sendJson(response, 202, {
+      jobId: job.id,
+      status: job.status,
+      phase: job.phase,
+      classifyAfterCollection: job.classifyAfterCollection,
+    });
     return;
   }
 

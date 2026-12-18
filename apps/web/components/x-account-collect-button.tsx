@@ -13,6 +13,7 @@ interface CollectionJobResponse {
   jobId?: string;
   status?: "RUNNING" | "SUCCESS" | "PARTIAL" | "FAILED";
   phase?: JobPhase;
+  classifyAfterCollection?: boolean;
   collectedCount?: number;
   classificationClaimed?: number;
   classificationProcessed?: number;
@@ -39,6 +40,7 @@ const collectionErrorMessages: Record<string, string> = {
   JEV_API_KEY_MISSING: "Collector 尚未配置 Jev API Key，本次未启动采集。",
   CLASSIFIER_CONFIGURATION_INVALID: "Jev 模型配置无效，请检查 Collector 配置。",
   CLASSIFICATION_JOB_FAILED: "采集已完成，但分类任务未能完成。可使用下方分类操作继续处理。",
+  COLLECTOR_WORKFLOW_UNSUPPORTED: "Collector 尚未确认组合采集分类流程。请重启 Collector 服务；本次可能只完成了采集。",
 };
 
 export function XAccountCollectButton({ accountId }: { accountId: string }) {
@@ -51,7 +53,11 @@ export function XAccountCollectButton({ accountId }: { accountId: string }) {
   const [completion, setCompletion] = useState<CollectionJobResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const poll = useCallback(async (id: string, signal: AbortSignal) => {
+  const poll = useCallback(async (
+    id: string,
+    signal: AbortSignal,
+    expectsClassification: boolean,
+  ) => {
     try {
       const response = await fetch(
         `/api/x-accounts/${encodeURIComponent(accountId)}/collections?jobId=${encodeURIComponent(id)}`,
@@ -69,6 +75,19 @@ export function XAccountCollectButton({ accountId }: { accountId: string }) {
 
       setProgress(result);
       setPhase(result.phase ?? "COLLECTING");
+      if (expectsClassification && result.classifyAfterCollection !== true) {
+        setError(collectionErrorMessages.COLLECTOR_WORKFLOW_UNSUPPORTED);
+        if (result.status === "RUNNING") {
+          setStatus("RUNNING");
+          return true;
+        }
+        setStatus(result.status === "SUCCESS" ? "PARTIAL" : result.status);
+        setCompletion(result);
+        setPhase("COMPLETED");
+        setJobId(null);
+        router.refresh();
+        return false;
+      }
       setStatus(result.status);
       if (result.status === "SUCCESS" || result.status === "PARTIAL") {
         setCompletion(result);
@@ -101,8 +120,9 @@ export function XAccountCollectButton({ accountId }: { accountId: string }) {
     if (!jobId || status !== "RUNNING") return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const expectsClassification = workflowMode === "collect-and-classify";
     const schedule = async () => {
-      const keepPolling = await poll(jobId, controller.signal);
+      const keepPolling = await poll(jobId, controller.signal, expectsClassification);
       if (keepPolling && !controller.signal.aborted) {
         timer = setTimeout(() => void schedule(), 1_500);
       }
@@ -112,7 +132,7 @@ export function XAccountCollectButton({ accountId }: { accountId: string }) {
       controller.abort();
       if (timer) clearTimeout(timer);
     };
-  }, [jobId, poll, status]);
+  }, [jobId, poll, status, workflowMode]);
 
   const startCollection = async (classifyAfterCollection: boolean) => {
     const nextMode: WorkflowMode = classifyAfterCollection ? "collect-and-classify" : "collect";
@@ -139,6 +159,9 @@ export function XAccountCollectButton({ accountId }: { accountId: string }) {
       setJobId(result.jobId);
       setStatus("RUNNING");
       setPhase(result.phase ?? "COLLECTING");
+      if (classifyAfterCollection && result.classifyAfterCollection !== true) {
+        setError(collectionErrorMessages.COLLECTOR_WORKFLOW_UNSUPPORTED);
+      }
     } catch {
       setError(collectionErrorMessages.COLLECTION_SERVICE_UNAVAILABLE);
       setStatus("FAILED");
@@ -197,7 +220,9 @@ export function XAccountCollectButton({ accountId }: { accountId: string }) {
             <p>
               本次运行分类：成功 {completion.classificationSucceeded ?? 0} 条，
               失败 {completion.classificationFailed ?? 0} 条。
-              {(completion.classificationClaimed ?? 0) === 0 ? " 没有可领取的待分类帖子。" : ""}
+              {completion.classifyAfterCollection === true && (completion.classificationClaimed ?? 0) === 0
+                ? " 没有可领取的待分类帖子。"
+                : ""}
             </p>
           ) : null}
           {completion.classificationFailureReasons?.length ? (
