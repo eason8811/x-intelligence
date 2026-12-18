@@ -1,6 +1,8 @@
 # TypeSafe Jev 分类
 
-`pnpm x:classify` 是手动运行的独立分类任务。它从 `post_classification` 认领 `PENDING` 帖子，逐条调用 TypeSafe Jev，再写入主题、标签、相关性和实际模型版本。采集过程不会等待分类。
+分类与采集分开运行。用户可以在 `/settings/accounts` 为已连接 X 账号启动分类批次；长运行 Collector 逐条调用 TypeSafe Jev，并将主题、标签、相关性和实际模型版本写回数据库。采集不会等待分类，当前也不会自动调度分类。
+
+领取和计数都限定在指定 `x_account` 曾观察到的帖子中。`x_post` 与分类结果仍按 X Post ID 全局去重；同一帖子被多个账号观察时，分类结果可以复用，但未观察到该帖的账号不会通过自己的分类按钮触发它。一个账号同一时间只允许一个分类批次。
 
 ## 运行
 
@@ -15,16 +17,18 @@ JEV_MODEL=jev-1.14.0
 执行小批次：
 
 ```bash
-pnpm x:classify --count 5
+pnpm x:classify --account-id <connected-x-account-id> --count 5
 ```
 
-默认处理 5 条，单次上限 20 条。`PENDING` 记录按创建时间处理。失败记录变为 `FAILED`，保存错误码而不保存原始响应、异常文本或帖子内容。重试失败记录需要显式运行：
+命令行同样要求指定已连接的 X 账号 ID。页面操作每批最多处理 20 条；待处理帖子按该账号最近观察时间倒序处理。失败记录变为 `FAILED`，保存安全错误码。Web 页面只展示任务进度和错误码，不展示原始异常或帖子请求内容。重试只领取 `FAILED`，不会混入 `PENDING`：
 
 ```bash
-pnpm x:classify --count 5 --retry-failed
+pnpm x:classify --account-id <connected-x-account-id> --count 5 --retry-failed
 ```
 
-超过一小时仍为 `PROCESSING` 的记录会在下次启动分类命令时转为 `FAILED`。任务不会自动重试，也未接入 Cron。
+超过一小时仍为 `PROCESSING` 的记录会在同一账号下一次启动分类任务时转为 `FAILED`。分类任务状态和进度暂存在长运行 Collector 的内存中；页面刷新会重新连接该 Collector 实例中的活动任务。帖子分类状态与尝试审计则持久化在 PostgreSQL。当前不自动重试，也未接入 Cron。
+
+如果 TypeSafe API 必须经 HTTP 代理访问，启动 Collector 的进程时需提供 `HTTP_PROXY`/`HTTPS_PROXY`（或小写变量）以及 `NODE_USE_ENV_PROXY=1`。`turbo.json` 已将这些变量透传给开发模式下的 `remote-browser:dev` 任务。生产环境需要在 Collector 进程启动环境中配置同样的变量。
 
 ## 每次调用的审计记录
 
@@ -35,7 +39,7 @@ pnpm x:classify --count 5 --retry-failed
 - 网络、HTTP 或 JSON 解析失败时，保存请求快照与安全错误码；没有可用的 Jev JSON 响应时，`response_snapshot` 为空。
 - 每次重试新增一条尝试记录；`post_classification` 仍保存当前业务结果。审计行通过帖子 ID 与原帖关联，并按请求开始时间排序。
 
-请求快照会重复保存 `x_post` 中的文本。当前没有自动过期或清理任务；按项目的数据保留要求处理这些快照。新增 migration 尚需在目标 PostgreSQL 上应用：
+请求快照会重复保存 `x_post` 中的文本。当前没有自动过期或清理任务；按项目的数据保留要求处理这些快照。审计记录依赖 `0002_happy_nighthawk.sql` migration；其他数据库环境需先审阅并应用：
 
 ```bash
 pnpm db:migrate
@@ -74,4 +78,6 @@ LIMIT 1;
 
 TypeSafe 文档说明 Jev 不使用客户输入和输出训练模型，数据在美国处理；标准使用没有公开的固定保留时长。若需要响应后立即删除请求内容，可在 TypeSafe 控制台启用 Zero Data Retention。首次实际运行前请确认账号侧的数据保留设置符合项目要求。参见 [模型文档](https://docs.typesafe.ai/models) 与 [数据处理说明](https://help.typesafe.ai/articles/5974925716)。
 
-用户于 2026-11-13 回报：`pnpm x:classify --count 5` 成功，数据库中有 5 条 `CLASSIFIED`、30 条 `PENDING`，无失败。该结果验证了 5 条请求的服务连通、响应映射和分类写回；分类质量仍需更多样本评估。新增审计表的 migration 需要在目标数据库上应用后，后续调用才会保存快照。
+用户于 2026-12-17 回报：在 Windows 环境设置代理及 `NODE_USE_ENV_PROXY=1` 后，单条重试和 5 条批次均成功；此前同环境的批次因网络策略返回 HTTP 451。用户的审计查询已读到成功的 Jev 原始响应和成功尝试记录。
+
+当前 `/settings/accounts` 可按连接账号启动 `PENDING` 批次或显式重试 `FAILED` 批次，显示已处理、成功、失败和剩余数量。分类领取按账号观察记录过滤；没有跨账号扫描全库的 UI 操作。页面与命令行的单批次上限均为 20，仍需用户主动启动下一批。

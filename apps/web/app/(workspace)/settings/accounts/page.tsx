@@ -1,5 +1,8 @@
 import { ArrowLeft } from "lucide-react";
-import { listXAccountsForUser } from "@x-intelligence/db";
+import {
+  getXAccountClassificationCounts,
+  listXAccountsForUser,
+} from "@x-intelligence/db";
 import { HydrationSafeEffect, HydrationSafeEffects } from "@/components/hydration-safe-effect";
 import { NavigationButton } from "@/components/navigation-button";
 import { requireCurrentUser } from "@/lib/auth-session";
@@ -13,6 +16,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { XAccountBinding } from "@/components/x-account-binding";
+import { XAccountClassifyControls } from "@/components/x-account-classify-controls";
 import { XAccountCollectButton } from "@/components/x-account-collect-button";
 
 export const dynamic = "force-dynamic";
@@ -23,6 +27,14 @@ export default async function XAccountsPage() {
   const accounts = database
     ? await listXAccountsForUser(database.db, user.id)
     : [];
+  const accountsWithCounts = database
+    ? await Promise.all(accounts.map(async (account) => ({
+        ...account,
+        classificationCounts: account.status === "CONNECTED"
+          ? await getXAccountClassificationCounts(database.db, account.id)
+          : null,
+      })))
+    : accounts.map((account) => ({ ...account, classificationCounts: null }));
 
   return (
     <section className="flex flex-col gap-7">
@@ -80,7 +92,7 @@ export default async function XAccountsPage() {
             blur={{ initialBlur: 2 }}
             holdDelay={70}
           >
-            {accounts.map((account) => (
+            {accountsWithCounts.map((account) => (
               <Card key={account.id}>
                 <CardHeader className="flex-row items-center justify-between gap-3">
                   <div className="flex flex-col gap-1">
@@ -94,8 +106,19 @@ export default async function XAccountsPage() {
                   </Badge>
                 </CardHeader>
                 {account.status === "CONNECTED" ? (
-                  <CardContent>
+                  <CardContent className="flex flex-col items-start gap-5">
                     <XAccountCollectButton accountId={account.id} />
+                    {account.classificationCounts ? (
+                      <div className="flex w-full flex-col items-start gap-2 border-t pt-4">
+                        <p className="text-sm text-muted-foreground">
+                          分类状态：已分类 {account.classificationCounts.CLASSIFIED} · 待处理 {account.classificationCounts.PENDING} · 失败 {account.classificationCounts.FAILED} · 处理中 {account.classificationCounts.PROCESSING}
+                        </p>
+                        <XAccountClassifyControls
+                          accountId={account.id}
+                          counts={account.classificationCounts}
+                        />
+                      </div>
+                    ) : null}
                   </CardContent>
                 ) : null}
               </Card>

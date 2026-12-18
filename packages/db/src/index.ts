@@ -488,25 +488,83 @@ export async function failFeedRun(
     .where(eq(schema.feedRun.id, runId));
 }
 
-export async function claimPendingClassifications(
+export type AccountClassificationMode = "pending" | "failed";
+
+export interface XAccountClassificationCounts {
+  PENDING: number;
+  PROCESSING: number;
+  CLASSIFIED: number;
+  FAILED: number;
+}
+
+export async function getXAccountClassificationCounts(
   db: DatabaseClient,
+  xAccountId: string,
+): Promise<XAccountClassificationCounts> {
+  const rows = await db
+    .select({
+      status: schema.postClassification.status,
+      count: sql<number>`count(distinct ${schema.postClassification.postId})`.mapWith(Number),
+    })
+    .from(schema.postClassification)
+    .innerJoin(
+      schema.feedObservation,
+      eq(schema.feedObservation.postId, schema.postClassification.postId),
+    )
+    .innerJoin(
+      schema.feedRun,
+      eq(schema.feedRun.id, schema.feedObservation.runId),
+    )
+    .where(eq(schema.feedRun.xAccountId, xAccountId))
+    .groupBy(schema.postClassification.status);
+
+  const counts: XAccountClassificationCounts = {
+    PENDING: 0,
+    PROCESSING: 0,
+    CLASSIFIED: 0,
+    FAILED: 0,
+  };
+  for (const row of rows) counts[row.status] = row.count;
+  return counts;
+}
+
+export async function claimAccountClassifications(
+  db: DatabaseClient,
+  xAccountId: string,
   limit: number,
-  retryFailed = false,
+  mode: AccountClassificationMode,
 ): Promise<ClaimedClassification[]> {
   if (!Number.isInteger(limit) || limit < 1 || limit > 20) {
     throw new RangeError("classification limit must be 1..20");
   }
+  if (!xAccountId.trim()) throw new RangeError("xAccountId is required");
 
-  const eligibleStatuses = retryFailed
-    ? (["PENDING", "FAILED"] as const)
-    : (["PENDING"] as const);
+  const eligibleStatus = mode === "failed" ? "FAILED" : "PENDING";
   return db.transaction(async (tx) => {
     const candidates = await tx
       .select({ postId: schema.postClassification.postId })
       .from(schema.postClassification)
-      .where(inArray(schema.postClassification.status, eligibleStatuses))
+      .where(and(
+        eq(schema.postClassification.status, eligibleStatus),
+        sql`EXISTS (
+          SELECT 1
+          FROM ${schema.feedObservation}
+          INNER JOIN ${schema.feedRun}
+            ON ${schema.feedRun.id} = ${schema.feedObservation.runId}
+          WHERE ${schema.feedObservation.postId} = ${schema.postClassification.postId}
+            AND ${schema.feedRun.xAccountId} = ${xAccountId}
+        )`,
+      ))
       .orderBy(
-        asc(schema.postClassification.createdAt),
+        sql`(
+          SELECT MAX(${schema.feedObservation.observedAt})
+          FROM ${schema.feedObservation}
+          INNER JOIN ${schema.feedRun}
+            ON ${schema.feedRun.id} = ${schema.feedObservation.runId}
+          WHERE ${schema.feedObservation.postId} = ${schema.postClassification.postId}
+            AND ${schema.feedRun.xAccountId} = ${xAccountId}
+        ) DESC`,
+        desc(schema.postClassification.createdAt),
         asc(schema.postClassification.postId),
       )
       .limit(limit);
@@ -530,7 +588,7 @@ export async function claimPendingClassifications(
       .where(
         and(
           inArray(schema.postClassification.postId, candidateIds),
-          inArray(schema.postClassification.status, eligibleStatuses),
+          eq(schema.postClassification.status, eligibleStatus),
         ),
       )
       .returning({
@@ -710,6 +768,7 @@ export async function failPostClassificationAttempt(
 export async function failStaleClassifications(
   db: DatabaseClient,
   staleAfterMs = 60 * 60 * 1000,
+  xAccountId?: string,
 ): Promise<number> {
   if (!Number.isInteger(staleAfterMs) || staleAfterMs < 1) {
     throw new RangeError("staleAfterMs must be a positive integer");
@@ -717,6 +776,22 @@ export async function failStaleClassifications(
   const cutoff = new Date(Date.now() - staleAfterMs);
   const now = new Date();
   return db.transaction(async (tx) => {
+    const staleAttemptFilters: SQL[] = [
+      eq(schema.postClassificationAttempt.status, "PROCESSING"),
+      lt(schema.postClassificationAttempt.startedAt, cutoff),
+    ];
+    if (xAccountId) {
+      staleAttemptFilters.push(sql`EXISTS (
+        SELECT 1
+        FROM ${schema.postClassification}
+        INNER JOIN ${schema.feedObservation}
+          ON ${schema.feedObservation.postId} = ${schema.postClassification.postId}
+        INNER JOIN ${schema.feedRun}
+          ON ${schema.feedRun.id} = ${schema.feedObservation.runId}
+        WHERE ${schema.postClassification.postId} = ${schema.postClassificationAttempt.postId}
+          AND ${schema.feedRun.xAccountId} = ${xAccountId}
+      )`);
+    }
     await tx
       .update(schema.postClassificationAttempt)
       .set({
@@ -724,13 +799,22 @@ export async function failStaleClassifications(
         errorCode: "PROCESSING_STALE",
         completedAt: now,
       })
-      .where(
-        and(
-          eq(schema.postClassificationAttempt.status, "PROCESSING"),
-          lt(schema.postClassificationAttempt.startedAt, cutoff),
-        ),
-      );
+      .where(and(...staleAttemptFilters));
 
+    const staleClassificationFilters: SQL[] = [
+      eq(schema.postClassification.status, "PROCESSING"),
+      lt(schema.postClassification.updatedAt, cutoff),
+    ];
+    if (xAccountId) {
+      staleClassificationFilters.push(sql`EXISTS (
+        SELECT 1
+        FROM ${schema.feedObservation}
+        INNER JOIN ${schema.feedRun}
+          ON ${schema.feedRun.id} = ${schema.feedObservation.runId}
+        WHERE ${schema.feedObservation.postId} = ${schema.postClassification.postId}
+          AND ${schema.feedRun.xAccountId} = ${xAccountId}
+      )`);
+    }
     const updated = await tx
       .update(schema.postClassification)
       .set({
@@ -738,12 +822,7 @@ export async function failStaleClassifications(
         errorMessage: "PROCESSING_STALE",
         updatedAt: now,
       })
-      .where(
-        and(
-          eq(schema.postClassification.status, "PROCESSING"),
-          lt(schema.postClassification.updatedAt, cutoff),
-        ),
-      )
+      .where(and(...staleClassificationFilters))
       .returning({ postId: schema.postClassification.postId });
     return updated.length;
   });

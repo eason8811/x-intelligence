@@ -6,9 +6,17 @@ import { chromium, type Browser, type BrowserContext, type Page } from "patchrig
 import WebSocket, { WebSocketServer } from "ws";
 import {
   createDatabase,
+  failStaleClassifications,
   getConnectedXAccountSessionForUser,
+  getXAccountClassificationCounts,
+  listXAccountsForUser,
   upsertConnectedXAccount,
 } from "@x-intelligence/db";
+import { ClassifierError } from "@x-intelligence/classifier";
+import {
+  DEFAULT_JEV_MODEL,
+  JevPostClassifier,
+} from "@x-intelligence/classifier/jev-classifier";
 import {
   identifyXViewer,
   TwitterMonitorForYouSource,
@@ -27,6 +35,7 @@ import {
 } from "../auth/account-session";
 import { hasXAuthCookies, isXHome, type AuthState } from "../auth/state";
 import { collectForYouToDatabase, PersistedCollectionError } from "../jobs/collect";
+import { classifyAccountBatch } from "../jobs/classify";
 
 const environmentFile = fileURLToPath(new URL("../../../../.env", import.meta.url));
 config({ path: environmentFile, quiet: true });
@@ -43,6 +52,7 @@ const maximumSessionMs = 15 * 60 * 1000;
 const ticketLifetimeMs = 2 * 60 * 1000;
 const maximumCollectionMs = 120 * 1000;
 const collectionJobRetentionMs = 15 * 60 * 1000;
+const classificationBatchLimit = 20;
 const browserViewport = { width: 1280, height: 800 };
 
 interface PendingIdentity {
@@ -82,12 +92,34 @@ interface StartCollectionRequest {
   accountId: string;
 }
 
+interface StartClassificationRequest {
+  userId: string;
+  accountId: string;
+  mode: "pending" | "failed";
+}
+
 interface CollectionJob {
   id: string;
   userId: string;
   accountId: string;
   status: "RUNNING" | "SUCCESS" | "FAILED";
   collectedCount?: number;
+  errorCode?: string;
+  createdAt: number;
+}
+
+interface ClassificationJob {
+  id: string;
+  userId: string;
+  accountId: string;
+  mode: "pending" | "failed";
+  status: "RUNNING" | "SUCCESS" | "FAILED";
+  claimed: number;
+  processed: number;
+  classified: number;
+  failed: number;
+  failureReasons: Array<{ code: string; count: number }>;
+  remainingCounts?: Awaited<ReturnType<typeof getXAccountClassificationCounts>>;
   errorCode?: string;
   createdAt: number;
 }
@@ -180,6 +212,8 @@ async function closeBinding(session: BindingSession): Promise<void> {
 const sessions = new Map<string, BindingSession>();
 const collectionJobs = new Map<string, CollectionJob>();
 const activeCollectionAccountIds = new Set<string>();
+const classificationJobs = new Map<string, ClassificationJob>();
+const activeClassificationAccountIds = new Set<string>();
 
 async function startBrowser(session: BindingSession): Promise<void> {
   try {
@@ -357,6 +391,87 @@ function cleanupExpiredCollectionJobs(): void {
     if (job.createdAt < oldestTimestamp && job.status !== "RUNNING") {
       collectionJobs.delete(jobId);
     }
+  }
+}
+
+function cleanupExpiredClassificationJobs(): void {
+  const oldestTimestamp = Date.now() - collectionJobRetentionMs;
+  for (const [jobId, job] of classificationJobs) {
+    if (job.createdAt < oldestTimestamp && job.status !== "RUNNING") {
+      classificationJobs.delete(jobId);
+    }
+  }
+}
+
+function isStartClassificationRequest(value: unknown): value is StartClassificationRequest {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return typeof record.userId === "string" && record.userId.length > 0 &&
+    record.userId.length <= 128 && typeof record.accountId === "string" &&
+    record.accountId.length > 0 && record.accountId.length <= 128 &&
+    (record.mode === "pending" || record.mode === "failed");
+}
+
+async function runClassificationJob(job: ClassificationJob): Promise<void> {
+  if (activeClassificationAccountIds.has(job.accountId)) {
+    job.status = "FAILED";
+    job.errorCode = "CLASSIFICATION_ALREADY_RUNNING";
+    return;
+  }
+  activeClassificationAccountIds.add(job.accountId);
+  let connection: ReturnType<typeof createDatabase> | undefined;
+  try {
+    const apiKey = process.env.JEV_API_KEY?.trim();
+    if (!databaseUrl) throw new Error("DATABASE_CONFIG_MISSING");
+    if (!apiKey) throw new Error("JEV_API_KEY_MISSING");
+
+    connection = createDatabase(databaseUrl);
+    const account = (await listXAccountsForUser(connection.db, job.userId))
+      .find((candidate) => candidate.id === job.accountId && candidate.status === "CONNECTED");
+    if (!account) throw new Error("ACCOUNT_NOT_FOUND");
+
+    await failStaleClassifications(connection.db, 60 * 60 * 1000, account.id);
+    const classifier = new JevPostClassifier(
+      apiKey,
+      process.env.JEV_MODEL ?? DEFAULT_JEV_MODEL,
+    );
+    const result = await classifyAccountBatch(
+      connection.db,
+      classifier,
+      account.id,
+      classificationBatchLimit,
+      job.mode,
+      (progress) => {
+        job.claimed = progress.claimed;
+        job.processed = progress.processed;
+        job.classified = progress.classified;
+        job.failed = progress.failed;
+        job.failureReasons = progress.failureReasons;
+      },
+    );
+    job.claimed = result.claimed;
+    job.processed = result.processed;
+    job.classified = result.classified;
+    job.failed = result.failed;
+    job.failureReasons = result.failureReasons;
+    job.remainingCounts = await getXAccountClassificationCounts(connection.db, account.id);
+    job.status = "SUCCESS";
+  } catch (error) {
+    if (error instanceof Error && [
+      "ACCOUNT_NOT_FOUND",
+      "DATABASE_CONFIG_MISSING",
+      "JEV_API_KEY_MISSING",
+    ].includes(error.message)) {
+      job.errorCode = error.message;
+    } else if (error instanceof ClassifierError && error.code === "CONFIG_MISSING") {
+      job.errorCode = "CLASSIFIER_CONFIGURATION_INVALID";
+    } else {
+      job.errorCode = "CLASSIFICATION_JOB_FAILED";
+    }
+    job.status = "FAILED";
+  } finally {
+    activeClassificationAccountIds.delete(job.accountId);
+    await connection?.pool.end().catch(() => undefined);
   }
 }
 
@@ -615,6 +730,96 @@ async function handleInternalRequest(
   }
   if (!databaseUrl || !process.env.X_AUTH_ENCRYPTION_KEY) {
     sendJson(response, 503, { code: "SERVER_CONFIGURATION_MISSING" });
+    return;
+  }
+
+  if (url.pathname === "/internal/classifications/status" && request.method === "POST") {
+    let body: unknown;
+    try {
+      body = await readJsonBody(request);
+    } catch {
+      sendJson(response, 400, { code: "INVALID_REQUEST" });
+      return;
+    }
+    if (body === null || typeof body !== "object" || Array.isArray(body)) {
+      sendJson(response, 400, { code: "INVALID_REQUEST" });
+      return;
+    }
+    const input = body as Record<string, unknown>;
+    if (
+      typeof input.userId !== "string" || input.userId.length < 1 || input.userId.length > 128 ||
+      (input.jobId !== undefined && (typeof input.jobId !== "string" || input.jobId.length < 1 || input.jobId.length > 128)) ||
+      typeof input.accountId !== "string" || input.accountId.length < 1 || input.accountId.length > 128
+    ) {
+      sendJson(response, 400, { code: "INVALID_REQUEST" });
+      return;
+    }
+    cleanupExpiredClassificationJobs();
+    const job = typeof input.jobId === "string"
+      ? classificationJobs.get(input.jobId)
+      : [...classificationJobs.values()].find((candidate) =>
+          candidate.userId === input.userId && candidate.accountId === input.accountId && candidate.status === "RUNNING",
+        );
+    if (input.jobId === undefined && !job) {
+      sendJson(response, 200, { status: "IDLE" });
+      return;
+    }
+    if (!job || job.userId !== input.userId || job.accountId !== input.accountId) {
+      sendJson(response, 404, { code: "CLASSIFICATION_JOB_NOT_FOUND" });
+      return;
+    }
+    sendJson(response, 200, {
+      jobId: job.id,
+      status: job.status,
+      mode: job.mode,
+      claimed: job.claimed,
+      processed: job.processed,
+      classified: job.classified,
+      failed: job.failed,
+      failureReasons: job.failureReasons,
+      remainingCounts: job.remainingCounts,
+      errorCode: job.errorCode,
+    });
+    return;
+  }
+
+  if (url.pathname === "/internal/classifications" && request.method === "POST") {
+    let body: unknown;
+    try {
+      body = await readJsonBody(request);
+    } catch {
+      sendJson(response, 400, { code: "INVALID_REQUEST" });
+      return;
+    }
+    if (!isStartClassificationRequest(body)) {
+      sendJson(response, 400, { code: "INVALID_REQUEST" });
+      return;
+    }
+    if (!process.env.JEV_API_KEY?.trim()) {
+      sendJson(response, 503, { code: "JEV_API_KEY_MISSING" });
+      return;
+    }
+    cleanupExpiredClassificationJobs();
+    if (activeClassificationAccountIds.has(body.accountId)) {
+      sendJson(response, 409, { code: "CLASSIFICATION_ALREADY_RUNNING" });
+      return;
+    }
+    const job: ClassificationJob = {
+      id: randomUUID(),
+      userId: body.userId,
+      accountId: body.accountId,
+      mode: body.mode,
+      status: "RUNNING",
+      claimed: 0,
+      processed: 0,
+      classified: 0,
+      failed: 0,
+      failureReasons: [],
+      createdAt: Date.now(),
+    };
+    classificationJobs.set(job.id, job);
+    void runClassificationJob(job);
+    sendJson(response, 202, { jobId: job.id, status: job.status });
     return;
   }
 

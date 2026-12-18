@@ -2,7 +2,7 @@
 
 将授权 X For You 推荐流转换为结构化、可分类、可检索的信息收件箱。
 
-项目基线见 [交接文档](docs/handoff.md)，开发约束见 [AGENTS.md](AGENTS.md)。当前已实现 Patchright 人工登录、For You 手动采集入库，以及 TypeSafe Jev 分类命令。用户已完成一次真实采集并由当前工作区读回确认；Jev 实际 API 调用、分类质量、Web 数据读取和生产调度尚未验收。
+项目基线见 [交接文档](docs/handoff.md)，开发约束见 [AGENTS.md](AGENTS.md)。当前已实现工具账号认证、服务端远程 X 账号绑定、按账号采集、信息流展示，以及 Jev 分类命令和账号页分类操作。用户已回报真实采集和 Jev 分类成功；生产部署、自动调度和多账号隔离验收仍需单独完成。
 
 ## 环境与运行
 
@@ -16,7 +16,7 @@ pnpm build
 pnpm typecheck
 ```
 
-Web：`http://localhost:3000`，提供 `/dashboard`、`/feed`、`/runs` 占位页面。
+Web：`http://localhost:3000`，提供 `/dashboard`、`/feed`、`/runs` 和 `/settings/accounts`。
 Collector：`http://localhost:3001/api/health`，返回 `{"status":"ok"}`，不包含 Web UI。
 
 共享 package 通过 workspace 导出 TypeScript 源码，build 执行类型检查，Next.js 负责应用打包。无需额外打包库。
@@ -56,25 +56,13 @@ pnpm db:migrate
 
 真实密钥和浏览器登录态不提交 Git；使用服务端环境变量，不加 NEXT_PUBLIC_ 前缀。当前 X storageState 在写入 PostgreSQL 前用 `X_AUTH_ENCRYPTION_KEY` 进行 AES-256-GCM 加密。
 
-For You 探针 `x:collect:probe` 仍只写本机调试文件；`x:collect:run` 会将帖子和顺序写入 PostgreSQL。采集结果已有一次成功读回，但推荐顺序与 X 页面逐条对应仍未验收。`x:classify` 使用 TypeSafe Jev 独立处理 PENDING 帖子，单次默认最多 5 条，不接入 Cron；实际 Jev 调用尚未执行。浏览器登录仍由本地 Patchright 人工完成，且不扩展为其他反 Bot 绕过。
+For You 探针 `x:collect:probe` 仍只写本机调试文件；Web 账号页可通过长运行 Collector 将授权账号的帖子写入 PostgreSQL。推荐顺序与 X 页面逐条对应仍未验收。分类与采集分开，用户可在账号页按账号启动 Jev 分类或重试失败记录；当前不自动调用分类，也不接入 Cron。远程绑定浏览器由长运行 Collector 提供，不要求最终用户安装本地助手。
 
-## X 人工登录
+## 绑定 X 账号
 
-```bash
-pnpm x:auth
-```
+在工具账号登录后打开 `/settings/accounts`，选择“启动远程浏览器”，在页面提供的可见浏览器中手动登录 X 并确认账号。服务端只将加密后的浏览器会话存入数据库；密码和验证码不会由工具表单读取。Collector 需保持长运行，详细部署配置见 [交接文档](docs/handoff.md) 的 Phase 5-B。
 
-命令通过 Patchright 打开本机已安装的 Google Chrome Stable，用户在窗口中手动完成登录。Chrome 使用独立的临时上下文，不会读取日常 Chrome 个人资料。成功到达 X 首页并确认当前账号后，程序将完整 storageState 加密写入 `x_auth_session`；密码、验证码、HAR、请求正文和请求头不会被记录。旧会话只有在新登录成功并确认后才会覆盖。
-
-运行前需设置 `DATABASE_URL` 和 32 字节 Base64 编码的 `X_AUTH_ENCRYPTION_KEY`。`x_auth_session` migration 已成功应用到当时配置的数据库；其他数据库环境需先审阅并应用 migration。用户回报本机 Windows `pnpm x:auth` 已成功完成手动登录并保存加密会话；账号身份尚未独立校验，跨进程复用需运行下面的核验命令。步骤见 [登录工具](docs/manual-login.md)。
-
-验证数据库会话能否在新进程中解密和复用：
-
-```bash
-pnpm x:auth:verify
-```
-
-通过后才进行小规模 For You 探测：
+完成绑定后可从账号卡片启动 For You 采集。要单独探测解析器与 X 接口时：
 
 ```bash
 pnpm x:collect:probe --count 5 --pages 1
@@ -85,7 +73,7 @@ pnpm x:collect:probe --count 5 --pages 1
 ## TypeSafe Jev 分类
 
 ```bash
-pnpm x:classify --count 5
+pnpm x:classify --account-id <connected-x-account-id> --count 5
 ```
 
-命令读取根目录 `.env` 中的 `JEV_API_KEY` 和 `DATABASE_URL`，默认模型为 `jev-1.14.0`。它只向 Jev 发送帖子文本、引用帖文本和语言，不发送帖子 ID、作者、账号名或 URL。失败记录变为 `FAILED`，不会自动重试；确认后可用 `--retry-failed` 重试。首次调用前请阅读 [分类流程与数据处理说明](docs/classification.md)。
+也可以在 `/settings/accounts` 中对已连接账号启动待分类批次或显式重试失败批次；按钮会显示处理进度。Collector 读取 `JEV_API_KEY`、`JEV_MODEL` 和 `DATABASE_URL`，默认模型为 `jev-1.14.0`。请求只发送帖子文本、引用帖文本和语言，不发送帖子 ID、作者、账号名或 URL。命令行按账号领取，`--retry-failed` 只重试该账号观察到的 `FAILED` 记录。若 TypeSafe 请求需经代理，Collector 启动环境需配置 `HTTP_PROXY`/`HTTPS_PROXY` 和 `NODE_USE_ENV_PROXY=1`。数据处理和审计细节见 [分类流程说明](docs/classification.md)。

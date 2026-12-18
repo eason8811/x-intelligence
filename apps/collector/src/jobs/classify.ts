@@ -1,6 +1,6 @@
 import {
   beginPostClassificationAttempt,
-  claimPendingClassifications,
+  claimAccountClassifications,
   completePostClassificationAttempt,
   failPostClassificationAttempt,
   type DatabaseClient,
@@ -13,21 +13,36 @@ import { TOPICS, type PostClassification } from "@x-intelligence/shared";
 
 export interface ClassificationBatchResult {
   claimed: number;
+  processed: number;
   classified: number;
   failed: number;
   failureReasons: Array<{ code: string; count: number }>;
 }
 
-export async function classifyPendingBatch(
+export async function classifyAccountBatch(
   db: DatabaseClient,
   classifier: PostClassifier,
+  xAccountId: string,
   limit: number,
-  retryFailed = false,
+  mode: "pending" | "failed",
+  onProgress?: (progress: ClassificationBatchResult) => void,
 ): Promise<ClassificationBatchResult> {
-  const posts = await claimPendingClassifications(db, limit, retryFailed);
+  const posts = await claimAccountClassifications(db, xAccountId, limit, mode);
+  let processed = 0;
   let classified = 0;
   let failed = 0;
   const failureCounts = new Map<string, number>();
+  const progress = (): ClassificationBatchResult => ({
+    claimed: posts.length,
+    processed,
+    classified,
+    failed,
+    failureReasons: [...failureCounts.entries()]
+      .map(([code, count]) => ({ code, count }))
+      .sort((left, right) => left.code.localeCompare(right.code)),
+  });
+
+  onProgress?.(progress());
 
   for (const { post, attemptNumber } of posts) {
     const request = classifier.prepareRequest(post);
@@ -63,6 +78,8 @@ export async function classifyPendingBatch(
       });
       failureCounts.set(errorCode, (failureCounts.get(errorCode) ?? 0) + 1);
       failed++;
+      processed++;
+      onProgress?.(progress());
       continue;
     }
 
@@ -74,16 +91,11 @@ export async function classifyPendingBatch(
       classification: result,
     });
     classified++;
+    processed++;
+    onProgress?.(progress());
   }
 
-  return {
-    claimed: posts.length,
-    classified,
-    failed,
-    failureReasons: [...failureCounts.entries()]
-      .map(([code, count]) => ({ code, count }))
-      .sort((left, right) => left.code.localeCompare(right.code)),
-  };
+  return progress();
 }
 
 function getSafeFailureCode(error: unknown): string {

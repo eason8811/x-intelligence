@@ -2042,3 +2042,13 @@ Phase 4 增加 `/dashboard` 与 `/runs` 的只读数据库查询。Dashboard 展
 新增运行时依赖 `ws`；将 `tsx` 保留为 Collector 运行依赖，用于启动同一容器中的长运行 TypeScript 浏览器服务。配置项见仓库根 `.env.example`：Web 服务需要 `COLLECTOR_BROWSER_INTERNAL_URL` 与 `COLLECTOR_INTERNAL_TOKEN`；Collector 与 Web 共享同一个内部令牌；浏览器服务需要数据库、`X_AUTH_ENCRYPTION_KEY`、精确的 `X_ACCOUNT_BINDING_ALLOWED_ORIGINS`。生产 WebSocket 地址必须为 `wss://`，由反向代理将 `/ws` 转到 Collector 的 3002 端口。生产 Linux 容器还需安装 Patchright Chromium 和提供 Xvfb/`DISPLAY`；浏览器画面经 WebSocket 提供给用户操作。服务仅支持单个长运行 Collector 实例承载当前进程内的浏览器与采集 job 状态。
 
 静态验证：`pnpm typecheck`、`pnpm lint`、`pnpm build` 均通过；未执行测试、真实浏览器登录、账号身份确认、数据库写入或授权 X 采集。部署供应商、X 白名单出口 IP 匹配、生产 WSS 反代和 Linux Xvfb 尚未验证。首次联调需用测试工具账号与授权 X 账号执行绑定，确认列表出现 `CONNECTED`；随后检查新 `feed_run.x_account_id`、`feed_observation`，并确认数据库中 session envelope 非空且只有密文。还需用另一工具用户确认账号列表与信息流无法读取该账号数据。
+
+## Phase 5-C 按 X 账号集成 Jev 分类（2026-12-17）
+
+`/settings/accounts` 的已连接账号卡片显示该账号已分类、待处理、失败和处理中数量，并提供“分类待处理”和“重试失败”操作。Web 将任务启动和状态查询转发到长运行 Collector；Collector 逐条调用 Jev，最多领取 20 条，向页面提供已处理、成功、失败、错误码和剩余数量。页面刷新会重新连接当前 Collector 实例中的活动分类任务。分类不会自动跟随采集启动，也未接入 Cron。
+
+`post_classification` 仍按 X Post ID 全局唯一，但新领取查询必须同时匹配该帖子在目标 `x_account` 下的 `feed_observation`。`--retry-failed` 只领取 `FAILED`，不再把 `PENDING` 混入重试。命令行现在要求 `--account-id`；遗留 `PROCESSING` 状态的清理也限定在该账号。无需新增表或 migration。Collector 内存保存活动任务状态；如果进程在批次中途退出，已写入结果仍保留在数据库，未完成记录超过一小时后会在该账号下次启动分类时转为 `FAILED`。
+
+开发模式的 `remote-browser:dev` 任务透传 `HTTP_PROXY`、`HTTPS_PROXY`、小写代理变量和 `NODE_USE_ENV_PROXY`，以支持 Jev 网络访问所需的启动时代理配置。生产环境需将这些变量设置到 Collector 进程启动环境；`NODE_USE_ENV_PROXY=1` 必须在 Node 进程启动前生效。
+
+本次静态验证：`pnpm typecheck`、`pnpm lint`、`pnpm build` 和 `git diff --check` 通过。未执行数据库、浏览器或 Jev 实际请求验证。接下来使用已绑定账号在 `/settings/accounts` 分别验证待分类批次、失败重试、页面刷新后的任务恢复；核对 `post_classification_attempt` 的新审计记录和 `post_classification` 状态；再用另一个账号确认待分类/失败计数与领取范围只包含其观察到的帖子。若要验证 CLI，先从 `x_account` 读取已连接账号 ID，再运行 `pnpm x:classify --account-id <id> --count 1`。
