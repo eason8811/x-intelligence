@@ -16,6 +16,8 @@ The project's original no-fingerprint rule has an explicit user-approved excepti
 
 Only runtime dependencies needed by the imported core are installed; the upstream backend, crawler services and database are not started. Vendor helpers are file dependencies inside the existing x package, not new project workspace packages. Our DTO parser remains a separate adapter.
 
+Runtime compatibility override: the active `packages/x` dependency pins `jsdom@27.2.0`, while the untouched upstream manifest records `^29.1.1`. The viewer parser uses only `JSDOM`, `document.querySelector`, and `getAttribute`; jsdom 27 retains these APIs and uses `html-encoding-sniffer@4`/`whatwg-encoding` instead of the jsdom 29 CJS-to-ESM `@exodus/bytes` chain that fails during Next.js/Vercel route initialization. Recheck this override when upgrading the pinned upstream snapshot or Next.js.
+
 Version upgrades require a pinned revision, checksum review, offline fixtures and live authorized-account validation. Current queryId/features have not yet been proven against a live account.
 
 Login integration: Core.function.d.mts is another local type declaration. Our dispatcher uses the original Login/getToken/getJsInstData/postFlowTask/Viewer functions. It calls getToken once rather than GuestToken retry loops, checks instrumentation errors before submission, and submits 2FA choice with correct cookies via postFlowTask instead of the upstream faulty att._twitter_sess access. Original source bytes and HTTP/TLS remain unchanged.
