@@ -12,7 +12,7 @@
     "start:web": "next start --port 3001",
     "start:remote-browser": "tsx src/remote-browser/server.ts",
     "remote-browser:dev": "tsx src/remote-browser/server.ts",
-    "lint": "eslint . --max-warnings 0",
+    "lint": "eslint . --ignore-pattern 'app/.well-known/workflow/**' --max-warnings 0",
     "typecheck": "tsc --noEmit",
     "x:auth": "tsx src/auth/login.ts",
     "x:auth:verify": "tsx src/auth/verify.ts",
@@ -32,6 +32,7 @@
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "tsx": "4.23.15",
+    "workflow": "5.13.2",
     "ws": "^8.23.0"
   },
   "devDependencies": {

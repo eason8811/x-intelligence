@@ -22,6 +22,11 @@ export const runStatusEnum = pgEnum("feed_run_status", [
   "PARTIAL",
   "FAILED",
 ]);
+export const collectionPhaseEnum = pgEnum("collection_phase", [
+  "COLLECTING",
+  "CLASSIFYING",
+  "COMPLETED",
+]);
 export const classificationStatusEnum = pgEnum("classification_status", [
   "PENDING",
   "PROCESSING",
@@ -193,18 +198,43 @@ export const feedRun = pgTable(
     startedAt: time("started_at").notNull().defaultNow(),
     finishedAt: time("finished_at"),
     status: runStatusEnum("status").notNull().default("RUNNING"),
+    phase: collectionPhaseEnum("phase").notNull().default("COLLECTING"),
+    classifyAfterCollection: boolean("classify_after_collection").notNull().default(false),
     targetCount: integer("target_count").notNull(),
     collectedCount: integer("collected_count").notNull().default(0),
     scrollCount: integer("scroll_count").notNull().default(0),
+    classificationClaimed: integer("classification_claimed").notNull().default(0),
+    classificationProcessed: integer("classification_processed").notNull().default(0),
+    classificationSucceeded: integer("classification_succeeded").notNull().default(0),
+    classificationFailed: integer("classification_failed").notNull().default(0),
+    classificationFailureReasons: jsonb("classification_failure_reasons")
+      .$type<Array<{ code: string; count: number }>>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    classificationErrorCode: text("classification_error_code"),
     errorMessage: text("error_message"),
   },
   (t) => [
     index("feed_run_x_account_started_idx").on(t.xAccountId, t.startedAt),
     check(
       "feed_run_counts_nonnegative",
-      sql`${t.targetCount} > 0 AND ${t.collectedCount} >= 0 AND ${t.scrollCount} >= 0`,
+      sql`${t.targetCount} > 0 AND ${t.collectedCount} >= 0 AND ${t.scrollCount} >= 0 AND ${t.classificationClaimed} >= 0 AND ${t.classificationProcessed} >= 0 AND ${t.classificationSucceeded} >= 0 AND ${t.classificationFailed} >= 0`,
     ),
   ],
+);
+export const collectionAccountLock = pgTable(
+  "collection_account_lock",
+  {
+    xAccountId: text("x_account_id")
+      .primaryKey()
+      .references(() => xAccount.id, { onDelete: "cascade" }),
+    feedRunId: uuid("feed_run_id")
+      .notNull()
+      .unique()
+      .references(() => feedRun.id, { onDelete: "cascade" }),
+    leaseExpiresAt: time("lease_expires_at").notNull(),
+    updatedAt: time("updated_at").notNull().defaultNow(),
+  },
 );
 export const feedObservation = pgTable(
   "feed_observation",

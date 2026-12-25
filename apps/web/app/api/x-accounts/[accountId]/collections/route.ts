@@ -30,7 +30,7 @@ async function collectorRequest(path: string, body: unknown): Promise<Response> 
       },
       body: JSON.stringify(body),
       cache: "no-store",
-      signal: AbortSignal.timeout(5_000),
+      signal: AbortSignal.timeout(15_000),
     });
     const payload: unknown = await upstream.json();
     const status = upstream.status === 404 ? 404 :
@@ -68,7 +68,7 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
   if (classifyAfterCollection !== undefined && typeof classifyAfterCollection !== "boolean") {
     return Response.json({ code: "INVALID_REQUEST" }, { status: 400 });
   }
-  return collectorRequest("/internal/collections", {
+  return collectorRequest("/api/internal/collections", {
     userId: session.user.id,
     accountId,
     classifyAfterCollection: classifyAfterCollection ?? false,
@@ -86,7 +86,7 @@ export async function GET(request: Request, context: RouteContext): Promise<Resp
   if (!jobId || jobId.length > 128) {
     return Response.json({ code: "COLLECTION_JOB_NOT_FOUND" }, { status: 400 });
   }
-  return collectorRequest("/internal/collections/status", {
+  return collectorRequest("/api/internal/collections/status", {
     userId: session.user.id,
     accountId,
     jobId,

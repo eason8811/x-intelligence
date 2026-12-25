@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   and,
   arrayContains,
@@ -37,6 +38,13 @@ export function createDatabase(connectionString: string) {
 type Database = ReturnType<typeof createDatabase>["db"];
 export type DatabaseClient = Database;
 type DatabaseInsertClient = Pick<Database, "insert">;
+
+export class CollectionAlreadyRunningError extends Error {
+  constructor() {
+    super("COLLECTION_ALREADY_RUNNING");
+    this.name = "CollectionAlreadyRunningError";
+  }
+}
 
 export interface ClaimedClassification {
   post: XPost;
@@ -398,12 +406,209 @@ export async function beginFeedRun(
   return run.id;
 }
 
+export async function beginDurableCollectionRun(
+  db: DatabaseClient,
+  input: {
+    xAccountId: string;
+    targetCount: number;
+    classifyAfterCollection: boolean;
+    leaseDurationMs: number;
+  },
+): Promise<string | null> {
+  if (!Number.isInteger(input.targetCount) || input.targetCount < 1) {
+    throw new RangeError("targetCount must be a positive integer");
+  }
+  if (!Number.isInteger(input.leaseDurationMs) || input.leaseDurationMs < 1) {
+    throw new RangeError("leaseDurationMs must be a positive integer");
+  }
+
+  const runId = randomUUID();
+  const now = new Date();
+  try {
+    await db.transaction(async (tx) => {
+      const expiredLocks = await tx
+        .delete(schema.collectionAccountLock)
+        .where(and(
+          eq(schema.collectionAccountLock.xAccountId, input.xAccountId),
+          sql`${schema.collectionAccountLock.leaseExpiresAt} <= ${now}`,
+        ))
+        .returning({ feedRunId: schema.collectionAccountLock.feedRunId });
+
+      for (const expiredLock of expiredLocks) {
+        await tx
+          .update(schema.feedRun)
+          .set({
+            status: "FAILED",
+            phase: "COMPLETED",
+            finishedAt: now,
+            errorMessage: "COLLECTION_JOB_LEASE_EXPIRED",
+          })
+          .where(and(
+            eq(schema.feedRun.id, expiredLock.feedRunId),
+            eq(schema.feedRun.status, "RUNNING"),
+          ));
+      }
+
+      await tx.insert(schema.feedRun).values({
+        id: runId,
+        xAccountId: input.xAccountId,
+        targetCount: input.targetCount,
+        phase: "COLLECTING",
+        classifyAfterCollection: input.classifyAfterCollection,
+      });
+
+      const [lock] = await tx
+        .insert(schema.collectionAccountLock)
+        .values({
+          xAccountId: input.xAccountId,
+          feedRunId: runId,
+          leaseExpiresAt: new Date(now.getTime() + input.leaseDurationMs),
+          updatedAt: now,
+        })
+        .onConflictDoNothing({ target: schema.collectionAccountLock.xAccountId })
+        .returning({ feedRunId: schema.collectionAccountLock.feedRunId });
+
+      if (!lock) throw new CollectionAlreadyRunningError();
+    });
+    return runId;
+  } catch (error) {
+    if (error instanceof CollectionAlreadyRunningError) return null;
+    throw error;
+  }
+}
+
+export async function renewCollectionRunLease(
+  db: DatabaseClient,
+  xAccountId: string,
+  runId: string,
+  leaseDurationMs: number,
+): Promise<boolean> {
+  if (!Number.isInteger(leaseDurationMs) || leaseDurationMs < 1) {
+    throw new RangeError("leaseDurationMs must be a positive integer");
+  }
+  const now = new Date();
+  const [lock] = await db
+    .update(schema.collectionAccountLock)
+    .set({
+      leaseExpiresAt: new Date(now.getTime() + leaseDurationMs),
+      updatedAt: now,
+    })
+    .where(and(
+      eq(schema.collectionAccountLock.xAccountId, xAccountId),
+      eq(schema.collectionAccountLock.feedRunId, runId),
+    ))
+    .returning({ feedRunId: schema.collectionAccountLock.feedRunId });
+  return Boolean(lock);
+}
+
+export async function updateCollectionRunPhase(
+  db: DatabaseClient,
+  runId: string,
+  phase: "COLLECTING" | "CLASSIFYING",
+): Promise<void> {
+  await db
+    .update(schema.feedRun)
+    .set({ phase })
+    .where(and(
+      eq(schema.feedRun.id, runId),
+      eq(schema.feedRun.status, "RUNNING"),
+    ));
+}
+
+export async function updateCollectionClassificationProgress(
+  db: DatabaseClient,
+  input: {
+    runId: string;
+    claimed: number;
+    processed: number;
+    succeeded: number;
+    failed: number;
+    failureReasons: Array<{ code: string; count: number }>;
+  },
+): Promise<void> {
+  await db
+    .update(schema.feedRun)
+    .set({
+      classificationClaimed: input.claimed,
+      classificationProcessed: input.processed,
+      classificationSucceeded: input.succeeded,
+      classificationFailed: input.failed,
+      classificationFailureReasons: input.failureReasons,
+    })
+    .where(and(
+      eq(schema.feedRun.id, input.runId),
+      eq(schema.feedRun.status, "RUNNING"),
+    ));
+}
+
+export async function finishDurableCollectionRun(
+  db: DatabaseClient,
+  input: {
+    runId: string;
+    status: "SUCCESS" | "PARTIAL" | "FAILED";
+    errorCode?: string | null;
+    classificationErrorCode?: string | null;
+  },
+): Promise<void> {
+  const now = new Date();
+  await db.transaction(async (tx) => {
+    const [lock] = await tx
+      .delete(schema.collectionAccountLock)
+      .where(eq(schema.collectionAccountLock.feedRunId, input.runId))
+      .returning({ feedRunId: schema.collectionAccountLock.feedRunId });
+    if (!lock) return;
+    await tx
+      .update(schema.feedRun)
+      .set({
+        status: input.status,
+        phase: "COMPLETED",
+        finishedAt: now,
+        errorMessage: input.errorCode ?? null,
+        classificationErrorCode: input.classificationErrorCode ?? null,
+      })
+      .where(eq(schema.feedRun.id, input.runId));
+  });
+}
+
+export async function getCollectionRunForUser(
+  db: DatabaseClient,
+  userId: string,
+  xAccountId: string,
+  runId: string,
+) {
+  const [run] = await db
+    .select({
+      id: schema.feedRun.id,
+      status: schema.feedRun.status,
+      phase: schema.feedRun.phase,
+      classifyAfterCollection: schema.feedRun.classifyAfterCollection,
+      collectedCount: schema.feedRun.collectedCount,
+      classificationClaimed: schema.feedRun.classificationClaimed,
+      classificationProcessed: schema.feedRun.classificationProcessed,
+      classificationSucceeded: schema.feedRun.classificationSucceeded,
+      classificationFailed: schema.feedRun.classificationFailed,
+      classificationFailureReasons: schema.feedRun.classificationFailureReasons,
+      classificationErrorCode: schema.feedRun.classificationErrorCode,
+      errorMessage: schema.feedRun.errorMessage,
+    })
+    .from(schema.feedRun)
+    .innerJoin(schema.xAccount, eq(schema.xAccount.id, schema.feedRun.xAccountId))
+    .where(and(
+      eq(schema.feedRun.id, runId),
+      eq(schema.feedRun.xAccountId, xAccountId),
+      eq(schema.xAccount.userId, userId),
+    ))
+    .limit(1);
+  return run;
+}
+
 export async function completeFeedRun(
   db: DatabaseClient,
   input: {
     runId: string;
     observations: FeedObservation[];
     pagesFetched: number;
+    continueForClassification?: boolean;
   },
 ): Promise<void> {
   if (!Number.isInteger(input.pagesFetched) || input.pagesFetched < 0) {
@@ -465,13 +670,44 @@ export async function completeFeedRun(
     await tx
       .update(schema.feedRun)
       .set({
-        status: "SUCCESS",
-        finishedAt: now,
+        status: input.continueForClassification ? "RUNNING" : "SUCCESS",
+        phase: input.continueForClassification ? "CLASSIFYING" : "COMPLETED",
+        finishedAt: input.continueForClassification ? null : now,
         collectedCount: input.observations.length,
         scrollCount: Math.max(input.pagesFetched - 1, 0),
         errorMessage: null,
       })
       .where(eq(schema.feedRun.id, input.runId));
+  });
+}
+
+export async function expireCollectionRunIfLeaseElapsed(
+  db: DatabaseClient,
+  runId: string,
+): Promise<boolean> {
+  const now = new Date();
+  return db.transaction(async (tx) => {
+    const [expiredLock] = await tx
+      .delete(schema.collectionAccountLock)
+      .where(and(
+        eq(schema.collectionAccountLock.feedRunId, runId),
+        sql`${schema.collectionAccountLock.leaseExpiresAt} <= ${now}`,
+      ))
+      .returning({ feedRunId: schema.collectionAccountLock.feedRunId });
+    if (!expiredLock) return false;
+    await tx
+      .update(schema.feedRun)
+      .set({
+        status: "FAILED",
+        phase: "COMPLETED",
+        finishedAt: now,
+        errorMessage: "COLLECTION_JOB_LEASE_EXPIRED",
+      })
+      .where(and(
+        eq(schema.feedRun.id, runId),
+        eq(schema.feedRun.status, "RUNNING"),
+      ));
+    return true;
   });
 }
 
@@ -484,6 +720,7 @@ export async function failFeedRun(
     .update(schema.feedRun)
     .set({
       status: "FAILED",
+      phase: "COMPLETED",
       finishedAt: new Date(),
       errorMessage: errorCode.slice(0, 120),
     })

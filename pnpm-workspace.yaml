@@ -2,7 +2,9 @@ packages:
   - apps/*
   - packages/*
 allowBuilds:
+  '@swc/core': true
   canvas: true
+  cbor-extract: true
   esbuild: true
   sdenv: true
   unrs-resolver: true

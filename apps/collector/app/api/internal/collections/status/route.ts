@@ -1,0 +1,75 @@
+import {
+  createDatabase,
+  expireCollectionRunIfLeaseElapsed,
+  getCollectionRunForUser,
+} from "@x-intelligence/db";
+import { hasValidCollectorInternalToken } from "@/src/remote-browser/internal-auth";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+interface CollectionStatusRequest {
+  userId: string;
+  accountId: string;
+  jobId: string;
+}
+
+function parseStatusRequest(value: unknown): CollectionStatusRequest | undefined {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (
+    typeof record.userId !== "string" || record.userId.length < 1 || record.userId.length > 128 ||
+    typeof record.accountId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(record.accountId) ||
+    typeof record.jobId !== "string" || !/^[0-9a-f-]{36}$/i.test(record.jobId)
+  ) return undefined;
+  return { userId: record.userId, accountId: record.accountId, jobId: record.jobId };
+}
+
+export async function POST(request: Request): Promise<Response> {
+  if (!hasValidCollectorInternalToken(request)) {
+    return Response.json({ code: "UNAUTHORIZED" }, { status: 401 });
+  }
+  const databaseUrl = process.env.DATABASE_URL?.trim();
+  if (!databaseUrl) {
+    return Response.json({ code: "SERVER_CONFIGURATION_MISSING" }, { status: 503 });
+  }
+
+  let value: unknown;
+  try {
+    value = await request.json();
+  } catch {
+    return Response.json({ code: "INVALID_REQUEST" }, { status: 400 });
+  }
+  const input = parseStatusRequest(value);
+  if (!input) return Response.json({ code: "INVALID_REQUEST" }, { status: 400 });
+
+  const connection = createDatabase(databaseUrl);
+  try {
+    await expireCollectionRunIfLeaseElapsed(connection.db, input.jobId);
+    const run = await getCollectionRunForUser(
+      connection.db,
+      input.userId,
+      input.accountId,
+      input.jobId,
+    );
+    if (!run) return Response.json({ code: "COLLECTION_JOB_NOT_FOUND" }, { status: 404 });
+    return Response.json({
+      jobId: run.id,
+      status: run.status,
+      phase: run.phase,
+      classifyAfterCollection: run.classifyAfterCollection,
+      collectedCount: run.collectedCount,
+      classificationClaimed: run.classificationClaimed,
+      classificationProcessed: run.classificationProcessed,
+      classificationSucceeded: run.classificationSucceeded,
+      classificationFailed: run.classificationFailed,
+      classificationFailureReasons: run.classificationFailureReasons,
+      classificationErrorCode: run.classificationErrorCode,
+      errorCode: run.errorMessage,
+    }, { headers: { "cache-control": "no-store" } });
+  } catch {
+    return Response.json({ code: "COLLECTION_SERVICE_UNAVAILABLE" }, { status: 503 });
+  } finally {
+    await connection.pool.end();
+  }
+}

@@ -2073,3 +2073,11 @@ Phase 4 增加 `/dashboard` 与 `/runs` 的只读数据库查询。Dashboard 展
 Neon 继续作为 PostgreSQL 托管方，可通过 Vercel Marketplace 集成连接；Vercel Postgres 已由 Neon Marketplace 集成取代。Vercel Functions 默认动态出口，合作白名单若要求固定 IP，需评估 Pro/Enterprise Static IP；Sandbox 出口是否使用同一固定地址尚未确认。此次没有代码迁移、Vercel 项目配置、Sandbox 实际运行、外部 X 登录或生产部署验证。
 
 下一步先制作最小 Sandbox 验证切片：固定一个可复现的桌面镜像；启动 Patchright Chrome 到 X 登录页；在已登录工具账号的 `/settings/accounts` 页面中安全呈现并控制桌面；点击完成后从 Sandbox 取回状态，在进程内完成 Viewer 校验和 AES-GCM 加密写库；成功、取消、超时、断连四种路径都销毁 Sandbox。额外验证 Viewer token 的有效期/撤销、是否能安全嵌入产品页面、Sandbox 出口能否满足已授权的 X 请求。通过后再迁移 Collector API 与任务状态，最后部署 Web、Collector、Neon 集成并进行双用户隔离验收。
+
+## Vercel 采集任务迁移切片（2026-12-25）
+
+Collector 的 For You 采集入口已迁入 Next.js Route Handler：Web 代理请求 `/api/internal/collections`，状态轮询请求 `/api/internal/collections/status`。Route Handler 只创建任务并启动 Vercel Workflow；采集与可选的本次新帖分类在 Workflow 步骤中执行，不使用 Function 进程内 Map/Set。Workflow 使用 `workflow` 5.13.2 和 `withWorkflow`，生产部署使用 Vercel World；没有启用 Schedules。
+
+`feed_run` 现在持久化任务阶段、组合分类标志、分类计数和安全错误码；新增 `collection_account_lock` 用账号主键及到期租约实现跨实例互斥。工作步骤会续租，完成或失败时释放锁；轮询发现过期租约会将任务安全标记失败。采集/分类的外部调用步骤不自动重试，以避免不确定结果导致重复 X 请求或 Jev 计费；分类以每步 1 帖执行，其他数据库状态步骤可由 Workflow 重放。增量 migration 为 `packages/db/drizzle/0007_military_mach_iv.sql`。
+
+本地 Collector 生产构建、Collector/DB/Web 类型检查、三者 lint 与 Drizzle migration 一致性检查已通过；没有连接生产 Neon、发起真实 X 采集或调用 Jev。部署前需先把 migration 0007 应用到 Neon，再部署独立 Collector 项目，并确认它与 Web 项目的 `COLLECTOR_BROWSER_INTERNAL_URL`、`COLLECTOR_INTERNAL_TOKEN` 配置一致。独立 `/classifications` API 仍依赖旧 Collector 内存任务服务，尚未迁移；Vercel 生产阶段目前只覆盖采集入口及采集后可选分类，不代表全部 Collector API 已完成迁移。

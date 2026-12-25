@@ -34,24 +34,28 @@ export async function collectForYouToDatabase(
   signal?: AbortSignal,
   xAccountId = "x-primary",
 ): Promise<CollectionRunResult> {
-  if (
-    !Number.isInteger(count) ||
-    count < 1 ||
-    count > 20 ||
-    !Number.isInteger(pages) ||
-    pages < 1 ||
-    pages > 3
-  ) {
-    throw new RangeError("count=1..20, pages=1..3");
-  }
-
+  validateCollectionLimits(count, pages);
   const runId = await beginFeedRun(db, count * pages, xAccountId);
+  return collectForYouIntoExistingRun(db, source, count, pages, runId, signal);
+}
+
+export async function collectForYouIntoExistingRun(
+  db: DatabaseClient,
+  source: ForYouSource,
+  count: number,
+  pages: number,
+  runId: string,
+  signal?: AbortSignal,
+  continueForClassification = false,
+): Promise<CollectionRunResult> {
+  validateCollectionLimits(count, pages);
   try {
     const result = await probeForYou(source, count, pages, signal);
     await completeFeedRun(db, {
       runId,
       observations: result.observations,
       pagesFetched: result.pagesFetched,
+      continueForClassification,
     });
     return { ...result, runId };
   } catch (error) {
@@ -66,6 +70,19 @@ export async function collectForYouToDatabase(
       );
     }
     throw new PersistedCollectionError(runId, code);
+  }
+}
+
+function validateCollectionLimits(count: number, pages: number): void {
+  if (
+    !Number.isInteger(count) ||
+    count < 1 ||
+    count > 20 ||
+    !Number.isInteger(pages) ||
+    pages < 1 ||
+    pages > 3
+  ) {
+    throw new RangeError("count=1..20, pages=1..3");
   }
 }
 
