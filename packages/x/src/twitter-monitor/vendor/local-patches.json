@@ -9,5 +9,10 @@
     "upstreamSha256": "54709f5ff769f5a7200439636d129e7de4f41545114a095798bb049992908748",
     "sha256": "3a1705a7ab90122048bbb0b62030c788296503662fae247f95506109a3aff212",
     "reason": "Use the observed x.com HomeTimeline endpoint, omit latestControlAvailable for HomeTimeline, and include fieldToggles.withPayments=false; retain HomeLatest behavior and upstream HTTP/TLS handling."
+  },
+  "libs/core/Core.xClientTransactionID.mjs": {
+    "upstreamSha256": "6bc8c51eb69e85cb711a34a91a3867c5384e81930ea69bce315aeeabb0f11173",
+    "sha256": "5fc32205bd3a7829148814d1da9abba8c606fb8982fa685f508f83f32f825389",
+    "reason": "Replace jsdom selectors for the verification meta element and X animation SVG path with parse5 tree traversal, avoiding the Next.js/Vercel external CJS-to-ESM dependency chain."
   }
 }

@@ -1,5 +1,5 @@
 import cryptoHandle from 'crypto-helper'
-import { JSDOM } from 'jsdom'
+import { parse as parseHtml } from 'parse5'
 
 const keyWord = 'obfiowerehiring'
 const ADDITIONAL_RANDOM_NUMBER = 3
@@ -292,16 +292,73 @@ function GetFrame(curFrame = '') {
                 .map(Number)
         )
 }
+
+function getAttribute(node, attributeName) {
+    return node.attrs?.find((attribute) => attribute.name === attributeName)?.value
+}
+
+function findElement(node, predicate) {
+    if (node.tagName && predicate(node)) {
+        return node
+    }
+
+    for (const child of node.childNodes || []) {
+        const match = findElement(child, predicate)
+        if (match) {
+            return match
+        }
+    }
+
+    return undefined
+}
+
+function findAnimationPathData(node, targetPosition) {
+    const elementPositions = new Map()
+
+    for (const child of node.childNodes || []) {
+        if (!child.tagName) {
+            continue
+        }
+
+        const elementPosition = (elementPositions.get(child.tagName) || 0) + 1
+        elementPositions.set(child.tagName, elementPosition)
+
+        const id = getAttribute(child, 'id')
+        if (id?.startsWith('loading-x-anim-') && elementPosition === targetPosition) {
+            for (const group of child.childNodes || []) {
+                if (group.tagName !== 'g') {
+                    continue
+                }
+
+                const elementChildren = (group.childNodes || []).filter((item) => item.tagName)
+                const path = elementChildren[1]
+                if (path?.tagName === 'path') {
+                    return getAttribute(path, 'd') || ''
+                }
+            }
+        }
+
+        const nestedPathData = findAnimationPathData(child, targetPosition)
+        if (nestedPathData !== undefined) {
+            return nestedPathData
+        }
+    }
+
+    return undefined
+}
+
 export function ParseTwitterMainPage(strPage = '', objValue = {}) {
-    const dom = new JSDOM(strPage)
-    const content = dom.window.document.querySelector('[name^=tw]')?.getAttribute('content') || ''
+    const document = parseHtml(strPage)
+    const verificationElement = findElement(document, (element) => getAttribute(element, 'name')?.startsWith('tw'))
+    const content = getAttribute(verificationElement || {}, 'content') || ''
     objValue.twitter_site_verification = Array.from(new Uint8Array(base64_to_buffer(content)))
 
     if (objValue.twitter_site_verification.length >= 6) {
         // document.querySelectorAll('[id^=loading-x-anim-]:nth-of-type(2)>g>path:nth-child(2)')
         // [...document.querySelectorAll('[id^=loading-x-anim-]>g>path:nth-child(2)')].map(node => node.getAttribute('d'))
         // log.Println("[id^=loading-x-anim-]:nth-of-type(", strconv.Itoa(int(objValue.twitter_site_verification[5]%4+1)), ")>g>path:nth-child(2)")
-        const _2d_array = dom.window.document.querySelector(`[id^=loading-x-anim-]:nth-of-type(${(objValue.twitter_site_verification[5] % 4) + 1})>g>path:nth-child(2)`)?.getAttribute('d') || ''
+        const framePathData = findAnimationPathData(document, (objValue.twitter_site_verification[5] % 4) + 1) || ''
+        const _2d_array = framePathData
         objValue._2d_array = GetFrame(_2d_array)
     } else {
         objValue._2d_array = []

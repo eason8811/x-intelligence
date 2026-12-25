@@ -16,7 +16,7 @@ The project's original no-fingerprint rule has an explicit user-approved excepti
 
 Only runtime dependencies needed by the imported core are installed; the upstream backend, crawler services and database are not started. Vendor helpers are file dependencies inside the existing x package, not new project workspace packages. Our DTO parser remains a separate adapter.
 
-Runtime compatibility override: the active `packages/x` dependency pins `jsdom@27.2.0`, while the untouched upstream manifest records `^29.1.1`. The viewer parser uses only `JSDOM`, `document.querySelector`, and `getAttribute`; jsdom 27 retains these APIs and uses `html-encoding-sniffer@4`/`whatwg-encoding` instead of the jsdom 29 CJS-to-ESM `@exodus/bytes` chain that fails during Next.js/Vercel route initialization. Recheck this override when upgrading the pinned upstream snapshot or Next.js.
+Runtime compatibility patch: the upstream viewer parser used `jsdom` only to locate the X verification meta element and an SVG animation path. It now parses the HTML with `parse5` and traverses those elements directly, avoiding jsdom's transitive CJS-to-ESM load failures in Next.js/Vercel. The upstream vendor snapshot remains unchanged in `source-manifest.json`; `local-patches.json` records this parser patch. Recheck the extracted DOM behavior against an authorized X response when upgrading the pinned snapshot.
 
 Version upgrades require a pinned revision, checksum review, offline fixtures and live authorized-account validation. Current queryId/features have not yet been proven against a live account.
 
