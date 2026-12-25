@@ -37,6 +37,17 @@ export const xAccountStatusEnum = pgEnum("x_account_status", [
   "CONNECTED",
   "REAUTH_REQUIRED",
 ]);
+export const xAccountBindingStatusEnum = pgEnum("x_account_binding_status", [
+  "STARTING",
+  "READY",
+  "CHECKING",
+  "CHECKED",
+  "CONFIRMING",
+  "COMPLETED",
+  "FAILED",
+  "CANCELLED",
+  "CLEANUP_FAILED",
+]);
 const time = (name: string) =>
   timestamp(name, { withTimezone: true, mode: "date" });
 export const xPost = pgTable("x_post", {
@@ -137,6 +148,37 @@ export const xAccount = pgTable(
     check(
       "x_account_ownership_and_session_state",
       sql`(${t.status} = 'LEGACY_UNCLAIMED' AND ${t.userId} IS NULL) OR (${t.status} = 'CONNECTED' AND ${t.userId} IS NOT NULL AND ${t.xUserId} IS NOT NULL AND ${t.encryptionVersion} IS NOT NULL AND ${t.nonce} IS NOT NULL AND ${t.ciphertext} IS NOT NULL AND ${t.authTag} IS NOT NULL) OR (${t.status} = 'REAUTH_REQUIRED' AND ${t.userId} IS NOT NULL)`,
+    ),
+  ],
+);
+export const xAccountBindingSession = pgTable(
+  "x_account_binding_session",
+  {
+    id: uuid("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => authUser.id, { onDelete: "cascade" }),
+    sandboxName: text("sandbox_name").notNull().unique(),
+    status: xAccountBindingStatusEnum("status").notNull().default("STARTING"),
+    candidateXUserId: text("candidate_x_user_id"),
+    candidateUsername: text("candidate_username"),
+    cleanupTarget: text("cleanup_target").$type<"COMPLETED" | "FAILED" | "CANCELLED" | null>(),
+    expiresAt: time("expires_at").notNull(),
+    createdAt: time("created_at").notNull().defaultNow(),
+    updatedAt: time("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("x_account_binding_session_user_status_idx").on(t.userId, t.status),
+    uniqueIndex("x_account_binding_session_active_user_unique_idx")
+      .on(t.userId)
+      .where(sql`${t.status} IN ('STARTING', 'READY', 'CHECKING', 'CHECKED', 'CONFIRMING')`),
+    check(
+      "x_account_binding_session_candidate_required",
+      sql`${t.status} <> 'CHECKED' OR (${t.candidateXUserId} IS NOT NULL AND ${t.candidateUsername} IS NOT NULL)`,
+    ),
+    check(
+      "x_account_binding_session_cleanup_target",
+      sql`(${t.status} = 'CLEANUP_FAILED' AND ${t.cleanupTarget} IS NOT NULL AND ${t.cleanupTarget} IN ('COMPLETED', 'FAILED', 'CANCELLED')) OR (${t.status} <> 'CLEANUP_FAILED' AND ${t.cleanupTarget} IS NULL)`,
     ),
   ],
 );

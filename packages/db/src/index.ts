@@ -26,6 +26,7 @@ import type {
 import { TOPICS } from "@x-intelligence/shared";
 import * as schema from "./schema";
 export * from "./schema";
+export { and, eq, gt, inArray, lt } from "drizzle-orm";
 // Lazy connection: builds do not require credentials. Caller owns pool cleanup.
 export function createDatabase(connectionString: string) {
   if (!connectionString) throw new Error("DATABASE_URL is required");
@@ -35,6 +36,7 @@ export function createDatabase(connectionString: string) {
 
 type Database = ReturnType<typeof createDatabase>["db"];
 export type DatabaseClient = Database;
+type DatabaseInsertClient = Pick<Database, "insert">;
 
 export interface ClaimedClassification {
   post: XPost;
@@ -91,7 +93,7 @@ export interface ConnectedXAccountSession {
 }
 
 export async function upsertConnectedXAccount(
-  db: DatabaseClient,
+  db: DatabaseInsertClient,
   account: ConnectedXAccountSession,
 ): Promise<{ id: string } | undefined> {
   const [connected] = await db

@@ -18,6 +18,7 @@
     "x:classify": "tsx src/jobs/classify-cli.ts"
   },
   "dependencies": {
+    "@vercel/sandbox": "5.4.1",
     "@x-intelligence/classifier": "workspace:*",
     "@x-intelligence/db": "workspace:*",
     "@x-intelligence/shared": "workspace:*",

@@ -31,6 +31,10 @@ function encryptionKey(encodedKey: string): Buffer {
   return key;
 }
 
+export function validateAccountSessionEncryptionKey(encodedKey: string): void {
+  encryptionKey(encodedKey);
+}
+
 function additionalData(userId: string, xUserId: string): Buffer {
   return Buffer.from(
     `x-account:${userId}:${xUserId}:storageState:v${stateVersion}`,

@@ -1,0 +1,2 @@
+ALTER TABLE "x_account_binding_session" DROP CONSTRAINT "x_account_binding_session_cleanup_target";--> statement-breakpoint
+ALTER TABLE "x_account_binding_session" ADD CONSTRAINT "x_account_binding_session_cleanup_target" CHECK (("x_account_binding_session"."status" = 'CLEANUP_FAILED' AND "x_account_binding_session"."cleanup_target" IS NOT NULL AND "x_account_binding_session"."cleanup_target" IN ('COMPLETED', 'FAILED', 'CANCELLED')) OR ("x_account_binding_session"."status" <> 'CLEANUP_FAILED' AND "x_account_binding_session"."cleanup_target" IS NULL));

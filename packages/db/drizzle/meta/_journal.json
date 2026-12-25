@@ -29,6 +29,27 @@
       "when": 1794740241834,
       "tag": "0003_adorable_the_watchers",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798166447250,
+      "tag": "0004_brown_blonde_phantom",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798166949012,
+      "tag": "0005_bright_red_wolf",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798167514914,
+      "tag": "0006_material_supernaut",
+      "breakpoints": true
     }
   ]
 }
