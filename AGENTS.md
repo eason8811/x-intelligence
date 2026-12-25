@@ -15,9 +15,10 @@
 - 使用 pnpm、Turborepo、TypeScript strict。
 - 保持 `apps/web`、`apps/collector` 和四个共享 package 的边界，不继续拆分 package。
 - Web 使用 Next.js App Router、Tailwind CSS v4、shadcn/ui；使用 Base UI primitives 与 preset `b3REvH1Um`，并按下列约束使用 Animate UI；优先 Server Components。
-- Collector 使用轻量 Next.js API 应用，不负责 Web UI。交互式远程浏览器需要持续连接，因此必须运行在长运行服务或专用远程浏览器服务中，不能把有状态的浏览器交互放入 Vercel Serverless Function；实际部署平台尚未确定。
+- 目标是将应用计算部署在 Vercel：Web 与 Collector 保持独立 Next.js 项目；交互式绑定改为按需创建 Vercel Sandbox，在其中运行 Patchright 和用户可见的桌面流，完成绑定后销毁。当前 `apps/collector/src/remote-browser/server.ts` 的常驻 HTTP/WebSocket 进程不能原样部署到 Vercel，迁移前需先验证 Sandbox 自定义镜像、screen-relay 嵌入、浏览器状态安全提取和清理流程。
 - 数据库使用 PostgreSQL、Neon、Drizzle；Schema 修改同步 migration。
-- 下一步完成服务端远程浏览器绑定和按 X 账号运行采集；选定长运行部署目标前不启用生产调度。
+- PostgreSQL 继续使用 Neon，并通过 Vercel Marketplace 集成或环境变量连接；它由 Neon 托管，不是 Vercel 原生数据库。
+- Collector 的采集/分类 API 使用 Vercel Functions；进度和账号级互斥不能依赖函数实例内存。先确定持久任务状态与重试语义，再接入 Vercel Workflows/Schedules；完成前不启用生产调度。
 
 ## 实现约束
 
@@ -70,4 +71,16 @@
 
 当前部署文档中的 Vercel Serverless Collector 与交互式远程浏览器存在运行时冲突。浏览器绑定需要持续连接，因此 Collector 应部署在长运行服务或专用远程浏览器服务中；具体供应商尚未选择，也尚未实现。
 
+以上部署判断已由 2026-12-19 的 Vercel 目标架构修订取代：不再把常驻 HTTP/WebSocket 服务直接部署为 Vercel Function，而评估以 Vercel Sandbox 承载可见桌面浏览器。
+
 Phase 5-A 已开始：工具账号由 Better Auth 提供邮箱/密码认证；新增 `app_user`/session 等表及 `x_account` 归属模型；Dashboard、Feed、Runs 查询按当前用户拥有的 X 账号过滤。未认领的旧 `x-primary` 数据仍保留但不会暴露给新用户。远程浏览器绑定界面与采集任务按账号运行尚未实现。
+
+## Vercel 全栈部署方向（2026-12-19）
+
+用户选择将应用计算尽量统一部署在 Vercel，不要求自行维护长运行主机。目标拓扑为：`apps/web` 与 `apps/collector` 作为独立 Vercel Next.js 项目；Collector 按绑定请求创建隔离 Vercel Sandbox，在其中运行 Patchright 桌面浏览器并通过 screen-relay 让用户可见操作，确认绑定后从 Sandbox 安全提取状态、应用层 AES-GCM 加密并写入 Neon，随后销毁 Sandbox。采集与分类由 Collector Functions 执行；异步任务和未来调度需使用持久状态与可恢复执行，不能依赖当前进程内 Map/Set。Vercel Workflows 与 Schedules 是候选托管能力，尚未接入。
+
+Vercel 官方资料显示 Sandbox 的会话上限为 Hobby 45 分钟、Pro/Enterprise 24 小时；当前应用绑定会话上限为 15 分钟，时间上可容纳，但 Patchright、自定义镜像、screen-relay 在本产品中的组合尚未验证。screen-relay 的公开 Viewer URL 是可控制桌面的凭据，必须视作一次性敏感令牌，不得记录日志或持久化；需要确认其过期/撤销方式，并在结束或失败时删除 Sandbox。Vercel Sandbox/桌面集成应先做最小可行验证，再替换现有远程浏览器服务。
+
+Vercel Functions 默认使用动态出口 IP。若合作白名单绑定固定出口，需确认 Collector 的授权 API 请求是否需要 Vercel Pro/Enterprise Static IP；官方 Static IP 适用于 Functions/builds。Sandbox 的出口网络是否符合该合作白名单需单独验证；不得把 Functions 的 Static IP 能力假定为 Sandbox 自动具备。Vercel Marketplace 可提供 Neon PostgreSQL 集成，但数据库仍由 Neon 托管。
+
+当前部署状态仍是本地长运行 Collector；以上为目标架构，不代表已有 Vercel 配置或生产验收。近期顺序：验证 Sandbox 中 Patchright 登录、桌面嵌入/控制、状态提取及立即销毁；随后将 Collector API 和持久任务状态适配 Vercel Functions/Workflows；最后验证 Neon、Jev、X 合作白名单出口和独立用户隔离，再启用自动调度。

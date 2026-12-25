@@ -82,15 +82,9 @@ Application
 三者组合
 ```
 
-如果要求固定 IP：
+如果要求固定 IP，需要按请求来源分别确认：Vercel Functions 默认使用动态出口 IP；Pro/Enterprise Static IP 可为 Functions/builds 提供固定出口，但 Vercel Sandbox 的出口是否满足该合作白名单尚未验证。不得假定 Functions 的 Static IP 会自动覆盖 Sandbox。
 
-优先研究：
-
-```text
-Vercel Pro + Static IP
-```
-
-如果当前 Vercel 部署方式无法满足合作协议，再考虑将 Collector 单独迁移至固定出口 IP 的服务器。
+当前部署目标仍是 Vercel。若合作白名单要求 Sandbox 本身的固定出口，先验证 Vercel Sandbox 网络能力及套餐限制；这可能成为 Vercel 全栈方案的外部阻塞条件。
 
 因此：
 
@@ -151,10 +145,11 @@ twitter-monitor 固定版本核心（For You HTTP 采集）
 TypeScript
 ```
 
-运行环境：
+目标运行环境：
 
 ```text
-长运行 Collector 服务或专用远程浏览器服务
+Vercel Functions（Collector API）
+Vercel Sandbox（按需运行的用户可见 Patchright 桌面浏览器）
 ```
 
 Collector 保持轻量 Next.js App Router 项目边界，以便统一管理 API 路由和任务入口：
@@ -164,7 +159,7 @@ Route Handler
 Environment Variables
 ```
 
-交互式浏览器会话需要跨请求持续存在，不能放入无状态的 Vercel Serverless Function。具体主机/远程浏览器供应商尚未确定。
+当前 `apps/collector/src/remote-browser/server.ts` 是常驻 Node HTTP/WebSocket 服务，不能原样作为 Vercel Function 部署。目标方案是在绑定请求中按需创建 Vercel Sandbox，在里面运行 Patchright 与桌面流，再由用户在页面中直接控制；会话完成或失败后提取必要状态并销毁 Sandbox。Patchright 自定义镜像、screen-relay 在产品页面中的集成、状态安全提取和立即销毁仍需先做最小验证。
 
 但 Collector 不负责 Web UI。
 
@@ -229,7 +224,11 @@ storageState 应当被视为账号凭证。
 +
 一个 Web 项目
 +
-一个长运行 Collector/Browser 项目
+一个 Collector Functions 项目
++
+按需创建的 Vercel Sandbox 浏览器会话
++
+Neon PostgreSQL（通过 Vercel Marketplace 集成或环境变量连接）
 ```
 
 ---
@@ -275,7 +274,7 @@ apps/collector
 职责：
 
 ```text
-远程账号绑定浏览器
+账号绑定会话编排与 Vercel Sandbox 生命周期
 采集任务
 Jev classification jobs
 ```
@@ -288,6 +287,10 @@ packages/x
 packages/classifier
 packages/shared
 ```
+
+Vercel Sandbox 不是独立常驻 Collector 服务。它只承载单次用户可见的登录会话；screen-relay Viewer URL/token 允许控制桌面，必须按敏感凭据处理，不进日志或数据库，并在结束时销毁 Sandbox。Vercel Functions、Workflows 和 Sandbox 的状态均不能依赖函数实例内存；账号任务互斥与进度必须有持久化来源。
+
+Neon 可从 Vercel Marketplace 与项目集成，但数据库仍由 Neon 托管。若 X 合作白名单绑定来源 IP，需单独验证 Collector Function 与 Sandbox 的出口路径；Vercel Functions 默认动态出口，Pro/Enterprise Static IP 的适用范围不能推定覆盖 Sandbox。
 
 ---
 
@@ -2060,3 +2063,13 @@ Phase 4 增加 `/dashboard` 与 `/runs` 的只读数据库查询。Dashboard 展
 组合任务状态提供采集/分类阶段、分类处理计数和失败原因。采集失败标记 `FAILED`；采集成功而分类出现失败或分类阶段异常时标记 `PARTIAL`，保留采集数据、已成功分类及审计记录。组合任务需要 Jev API Key；配置缺失时不会先执行采集。同一账号的组合任务会同时占用采集和分类互斥锁。Web 会校验 Collector 回传的组合流程标志；旧版长运行 Collector 未确认时会显示重启提示，避免把缺失的分类计数误报为“没有待分类帖子”。无 schema 或 migration 变更；任务进度仅保存在单个长运行 Collector 的内存中，重启后无法恢复未结束任务的页面进度，但已提交到 PostgreSQL 的数据仍存在。未引入 Cron 或自动调度。
 
 本阶段应验证类型检查、lint、构建和 diff；未执行真实浏览器采集、数据库查询或 Jev 调用。需在配置代理的开发环境中点击“采集并分类”，核对进度阶段、最新 `feed_run` 的 `feed_observation`、该运行帖子对应的 `post_classification_attempt` 和分类状态，并测试 Jev 缺失配置、API 失败及同时启动账号分类时的行为。
+
+## Vercel 全栈部署方向（2026-12-19）
+
+用户已选择应用计算尽量统一部署到 Vercel，以降低自行维护运行环境的负担。该选择取代“部署在某个长运行 Collector 主机”的目标，但不表示当前代码已适配 Vercel。Web 与 Collector 继续保留独立 Next.js 项目；常驻 `server.ts` 需拆解，浏览器绑定改为由 Collector 创建按需 Vercel Sandbox，并用 screen-relay 提供用户可见桌面；绑定后提取 Viewer 身份和 `storageState`，加密保存，再删除 Sandbox。账号凭据仍只由用户在 X 页面输入，未加密会话仍不得写入数据库或日志。
+
+采集、分类与账号任务状态当前依赖常驻 Collector 的内存 Map/Set，不适用于可扩缩的 Vercel Function。需先为每个账号任务建立数据库可恢复的状态/互斥语义，再评估 Vercel Workflows 的持久执行；未来自动触发可评估 Vercel Schedules。Vercel Daemons 不接收入站流量，因此不能替代当前 `/ws` 浏览器服务。自动调度保持关闭，直到任务恢复、重试和并发控制通过验证。
+
+Neon 继续作为 PostgreSQL 托管方，可通过 Vercel Marketplace 集成连接；Vercel Postgres 已由 Neon Marketplace 集成取代。Vercel Functions 默认动态出口，合作白名单若要求固定 IP，需评估 Pro/Enterprise Static IP；Sandbox 出口是否使用同一固定地址尚未确认。此次没有代码迁移、Vercel 项目配置、Sandbox 实际运行、外部 X 登录或生产部署验证。
+
+下一步先制作最小 Sandbox 验证切片：固定一个可复现的桌面镜像；启动 Patchright Chrome 到 X 登录页；在已登录工具账号的 `/settings/accounts` 页面中安全呈现并控制桌面；点击完成后从 Sandbox 取回状态，在进程内完成 Viewer 校验和 AES-GCM 加密写库；成功、取消、超时、断连四种路径都销毁 Sandbox。额外验证 Viewer token 的有效期/撤销、是否能安全嵌入产品页面、Sandbox 出口能否满足已授权的 X 请求。通过后再迁移 Collector API 与任务状态，最后部署 Web、Collector、Neon 集成并进行双用户隔离验收。
