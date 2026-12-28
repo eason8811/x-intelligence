@@ -11,7 +11,7 @@ type WorkflowMode = "collect" | "collect-and-classify";
 
 interface CollectionJobResponse {
   jobId?: string;
-  status?: "RUNNING" | "SUCCESS" | "PARTIAL" | "FAILED";
+  status?: "IDLE" | "RUNNING" | "SUCCESS" | "PARTIAL" | "FAILED";
   phase?: JobPhase;
   classifyAfterCollection?: boolean;
   collectedCount?: number;
@@ -53,6 +53,40 @@ export function XAccountCollectButton({ accountId }: { accountId: string }) {
   const [completion, setCompletion] = useState<CollectionJobResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch(`/api/x-accounts/${encodeURIComponent(accountId)}/collections`, {
+      cache: "no-store",
+      signal: controller.signal,
+    }).then(async (response) => {
+      if (!response.ok) return;
+      const result = await response.json() as CollectionJobResponse;
+      if (controller.signal.aborted || !result.status || result.status === "IDLE") return;
+      if (result.status === "RUNNING" && !result.jobId) return;
+
+      const restoredMode: WorkflowMode = result.classifyAfterCollection
+        ? "collect-and-classify"
+        : "collect";
+      setWorkflowMode(restoredMode);
+      setProgress(result);
+      setPhase(result.phase ?? "COLLECTING");
+      setStatus(result.status);
+
+      if (result.status === "RUNNING" && result.jobId) {
+        setJobId(result.jobId);
+        return;
+      }
+
+      setCompletion(result);
+      setPhase("COMPLETED");
+      if (result.status === "FAILED") {
+        setError(collectionErrorMessages[result.errorCode || ""] || "任务失败。请查看采集记录中的安全错误码。");
+      }
+      router.refresh();
+    }).catch(() => undefined);
+    return () => controller.abort();
+  }, [accountId, router]);
+
   const poll = useCallback(async (
     id: string,
     signal: AbortSignal,
@@ -70,6 +104,12 @@ export function XAccountCollectButton({ accountId }: { accountId: string }) {
         setPhase("COMPLETED");
         setJobId(null);
         router.refresh();
+        return false;
+      }
+
+      if (result.status === "IDLE") {
+        setStatus("idle");
+        setJobId(null);
         return false;
       }
 

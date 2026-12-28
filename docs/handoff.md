@@ -2081,3 +2081,11 @@ Collector 的 For You 采集入口已迁入 Next.js Route Handler：Web 代理�
 `feed_run` 现在持久化任务阶段、组合分类标志、分类计数和安全错误码；新增 `collection_account_lock` 用账号主键及到期租约实现跨实例互斥。工作步骤会续租，完成或失败时释放锁；轮询发现过期租约会将任务安全标记失败。采集/分类的外部调用步骤不自动重试，以避免不确定结果导致重复 X 请求或 Jev 计费；分类以每步 1 帖执行，其他数据库状态步骤可由 Workflow 重放。增量 migration 为 `packages/db/drizzle/0007_military_mach_iv.sql`。
 
 本地 Collector 生产构建、Collector/DB/Web 类型检查、三者 lint 与 Drizzle migration 一致性检查已通过；没有连接生产 Neon、发起真实 X 采集或调用 Jev。部署前需先把 migration 0007 应用到 Neon，再部署独立 Collector 项目，并确认它与 Web 项目的 `COLLECTOR_BROWSER_INTERNAL_URL`、`COLLECTOR_INTERNAL_TOKEN` 配置一致。独立 `/classifications` API 仍依赖旧 Collector 内存任务服务，尚未迁移；Vercel 生产阶段目前只覆盖采集入口及采集后可选分类，不代表全部 Collector API 已完成迁移。
+
+## Vercel 持久分类与生产账号隔离验收（2026-12-28）
+
+独立待分类/失败重试入口也已迁入 Vercel Workflow，并通过 `/api/internal/classifications` 和持久 `feed_run` 状态运行；上述 2026-12-25 记录中“独立 `/classifications` API 仍依赖内存任务服务”的状态已过期。用户已在生产验证普通采集、采集并分类和独立分类成功，核对采集观察记录与分类状态，并确认新工具账号页面仅显示该账号自己的数据。最近分类批次成功完成，账号页面显示待分类、失败、处理中均为 0。生产账号隔离由用户实际验收；本地静态检查不替代这一结果。
+
+为补齐持久任务恢复，采集状态 GET 现在允许不带 `jobId`：Collector 只按已认证用户 ID、X 账号 ID 和持久账号锁查找活动采集运行；Web 刷新页面后会重新连接该任务并恢复采集/分类模式与进度。无活动运行时返回 `IDLE`。本次没有 schema 或 migration 变化，也没有启用自动调度。
+
+本次本地 DB、Collector、Web 类型检查与 lint，以及 Collector/Web production build 均通过。新加的页面刷新恢复路径仍需在部署后进行浏览器验收：在任务运行时刷新账号设置页，确认进度继续更新，并在运行完成后确认账号锁释放。还需在隔离环境验证工作流中断/过期租约和失败后手动重试语义；生产没有待分类或失败帖子，不应人为制造生产失败。自动调度继续关闭，直到上述恢复、失败重试和并发锁验收完成；启用前还需明确每账号是否可配置、采集间隔、是否自动分类及 Jev 用量边界。

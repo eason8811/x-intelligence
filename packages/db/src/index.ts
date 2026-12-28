@@ -664,6 +664,29 @@ export async function getCollectionRunForUser(
   return run;
 }
 
+export async function getActiveCollectionRunForUser(
+  db: DatabaseClient,
+  userId: string,
+  xAccountId: string,
+) {
+  const [run] = await db
+    .select({ id: schema.feedRun.id })
+    .from(schema.feedRun)
+    .innerJoin(schema.xAccount, eq(schema.xAccount.id, schema.feedRun.xAccountId))
+    .innerJoin(
+      schema.collectionAccountLock,
+      eq(schema.collectionAccountLock.feedRunId, schema.feedRun.id),
+    )
+    .where(and(
+      eq(schema.feedRun.xAccountId, xAccountId),
+      eq(schema.feedRun.kind, "COLLECTION"),
+      eq(schema.feedRun.status, "RUNNING"),
+      eq(schema.xAccount.userId, userId),
+    ))
+    .limit(1);
+  return run;
+}
+
 export async function getClassificationRunForUser(
   db: DatabaseClient,
   userId: string,

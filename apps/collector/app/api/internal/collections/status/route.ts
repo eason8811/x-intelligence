@@ -1,6 +1,7 @@
 import {
   createDatabase,
   expireCollectionRunIfLeaseElapsed,
+  getActiveCollectionRunForUser,
   getCollectionRunForUser,
 } from "@x-intelligence/db";
 import { hasValidCollectorInternalToken } from "@/src/remote-browser/internal-auth";
@@ -11,7 +12,7 @@ export const dynamic = "force-dynamic";
 interface CollectionStatusRequest {
   userId: string;
   accountId: string;
-  jobId: string;
+  jobId?: string;
 }
 
 function parseStatusRequest(value: unknown): CollectionStatusRequest | undefined {
@@ -20,9 +21,14 @@ function parseStatusRequest(value: unknown): CollectionStatusRequest | undefined
   if (
     typeof record.userId !== "string" || record.userId.length < 1 || record.userId.length > 128 ||
     typeof record.accountId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(record.accountId) ||
-    typeof record.jobId !== "string" || !/^[0-9a-f-]{36}$/i.test(record.jobId)
+    (record.jobId !== undefined &&
+      (typeof record.jobId !== "string" || !/^[0-9a-f-]{36}$/i.test(record.jobId)))
   ) return undefined;
-  return { userId: record.userId, accountId: record.accountId, jobId: record.jobId };
+  return {
+    userId: record.userId,
+    accountId: record.accountId,
+    ...(typeof record.jobId === "string" ? { jobId: record.jobId } : {}),
+  };
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -45,12 +51,25 @@ export async function POST(request: Request): Promise<Response> {
 
   const connection = createDatabase(databaseUrl);
   try {
-    await expireCollectionRunIfLeaseElapsed(connection.db, input.jobId);
+    let runId = input.jobId;
+    if (!runId) {
+      const activeRun = await getActiveCollectionRunForUser(
+        connection.db,
+        input.userId,
+        input.accountId,
+      );
+      if (!activeRun) {
+        return Response.json({ status: "IDLE" }, { headers: { "cache-control": "no-store" } });
+      }
+      runId = activeRun.id;
+    }
+
+    await expireCollectionRunIfLeaseElapsed(connection.db, runId);
     const run = await getCollectionRunForUser(
       connection.db,
       input.userId,
       input.accountId,
-      input.jobId,
+      runId,
     );
     if (!run) return Response.json({ code: "COLLECTION_JOB_NOT_FOUND" }, { status: 404 });
     return Response.json({

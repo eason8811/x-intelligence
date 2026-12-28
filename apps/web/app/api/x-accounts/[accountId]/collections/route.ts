@@ -83,12 +83,12 @@ export async function GET(request: Request, context: RouteContext): Promise<Resp
     return Response.json({ code: "ACCOUNT_NOT_FOUND" }, { status: 404 });
   }
   const jobId = new URL(request.url).searchParams.get("jobId");
-  if (!jobId || jobId.length > 128) {
+  if (jobId && jobId.length > 128) {
     return Response.json({ code: "COLLECTION_JOB_NOT_FOUND" }, { status: 400 });
   }
   return collectorRequest("/api/internal/collections/status", {
     userId: session.user.id,
     accountId,
-    jobId,
+    ...(jobId ? { jobId } : {}),
   });
 }
