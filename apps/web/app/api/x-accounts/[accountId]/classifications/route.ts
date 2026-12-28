@@ -67,7 +67,7 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
   ) {
     return Response.json({ code: "INVALID_REQUEST" }, { status: 400 });
   }
-  return collectorRequest("/internal/classifications", {
+  return collectorRequest("/api/internal/classifications", {
     userId: session.user.id,
     accountId,
     mode: body.mode,
@@ -85,7 +85,7 @@ export async function GET(request: Request, context: RouteContext): Promise<Resp
   if (jobId && jobId.length > 128) {
     return Response.json({ code: "CLASSIFICATION_JOB_NOT_FOUND" }, { status: 400 });
   }
-  return collectorRequest("/internal/classifications/status", {
+  return collectorRequest("/api/internal/classifications/status", {
     userId: session.user.id,
     accountId,
     ...(jobId ? { jobId } : {}),
