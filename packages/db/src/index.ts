@@ -156,6 +156,7 @@ export async function listFeedRuns(
   db: DatabaseClient,
   xAccountIds: string[],
   limit = 50,
+  includeClassificationRuns = false,
 ) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
     throw new RangeError("limit must be an integer from 1 to 100");
@@ -168,13 +169,24 @@ export async function listFeedRuns(
       startedAt: schema.feedRun.startedAt,
       finishedAt: schema.feedRun.finishedAt,
       status: schema.feedRun.status,
+      kind: schema.feedRun.kind,
+      classificationMode: schema.feedRun.classificationMode,
       targetCount: schema.feedRun.targetCount,
       collectedCount: schema.feedRun.collectedCount,
       scrollCount: schema.feedRun.scrollCount,
+      classificationClaimed: schema.feedRun.classificationClaimed,
+      classificationProcessed: schema.feedRun.classificationProcessed,
+      classificationSucceeded: schema.feedRun.classificationSucceeded,
+      classificationFailed: schema.feedRun.classificationFailed,
+      classificationFailureReasons: schema.feedRun.classificationFailureReasons,
+      classificationErrorCode: schema.feedRun.classificationErrorCode,
       errorMessage: schema.feedRun.errorMessage,
     })
     .from(schema.feedRun)
-    .where(inArray(schema.feedRun.xAccountId, xAccountIds))
+    .where(and(
+      inArray(schema.feedRun.xAccountId, xAccountIds),
+      includeClassificationRuns ? undefined : eq(schema.feedRun.kind, "COLLECTION"),
+    ))
     .orderBy(desc(schema.feedRun.startedAt))
     .limit(limit);
 }
@@ -261,7 +273,10 @@ export async function getDashboardStats(
       db
         .select({ count: sql<number>`count(*)`.mapWith(Number) })
         .from(schema.feedRun)
-        .where(inArray(schema.feedRun.xAccountId, xAccountIds)),
+        .where(and(
+          inArray(schema.feedRun.xAccountId, xAccountIds),
+          eq(schema.feedRun.kind, "COLLECTION"),
+        )),
       listFeedRuns(db, xAccountIds, 5),
     ]);
 
@@ -415,6 +430,45 @@ export async function beginDurableCollectionRun(
     leaseDurationMs: number;
   },
 ): Promise<string | null> {
+  return beginDurableAccountRun(db, {
+    xAccountId: input.xAccountId,
+    targetCount: input.targetCount,
+    leaseDurationMs: input.leaseDurationMs,
+    kind: "COLLECTION",
+    classifyAfterCollection: input.classifyAfterCollection,
+  });
+}
+
+export async function beginDurableClassificationRun(
+  db: DatabaseClient,
+  input: {
+    xAccountId: string;
+    mode: AccountClassificationMode;
+    leaseDurationMs: number;
+  },
+): Promise<string | null> {
+  return beginDurableAccountRun(db, {
+    xAccountId: input.xAccountId,
+    targetCount: 20,
+    leaseDurationMs: input.leaseDurationMs,
+    kind: "CLASSIFICATION",
+    classificationMode: input.mode === "pending" ? "PENDING" : "FAILED",
+    phase: "CLASSIFYING",
+  });
+}
+
+async function beginDurableAccountRun(
+  db: DatabaseClient,
+  input: {
+    xAccountId: string;
+    targetCount: number;
+    leaseDurationMs: number;
+    kind: "COLLECTION" | "CLASSIFICATION";
+    classifyAfterCollection?: boolean;
+    classificationMode?: "PENDING" | "FAILED";
+    phase?: "COLLECTING" | "CLASSIFYING";
+  },
+): Promise<string | null> {
   if (!Number.isInteger(input.targetCount) || input.targetCount < 1) {
     throw new RangeError("targetCount must be a positive integer");
   }
@@ -441,7 +495,11 @@ export async function beginDurableCollectionRun(
             status: "FAILED",
             phase: "COMPLETED",
             finishedAt: now,
-            errorMessage: "COLLECTION_JOB_LEASE_EXPIRED",
+            errorMessage: sql`CASE
+              WHEN ${schema.feedRun.kind} = 'CLASSIFICATION'
+                THEN 'CLASSIFICATION_JOB_LEASE_EXPIRED'
+              ELSE 'COLLECTION_JOB_LEASE_EXPIRED'
+            END`,
           })
           .where(and(
             eq(schema.feedRun.id, expiredLock.feedRunId),
@@ -453,8 +511,10 @@ export async function beginDurableCollectionRun(
         id: runId,
         xAccountId: input.xAccountId,
         targetCount: input.targetCount,
-        phase: "COLLECTING",
-        classifyAfterCollection: input.classifyAfterCollection,
+        kind: input.kind,
+        phase: input.phase ?? "COLLECTING",
+        classifyAfterCollection: input.classifyAfterCollection ?? false,
+        classificationMode: input.classificationMode ?? null,
       });
 
       const [lock] = await tx
@@ -496,6 +556,7 @@ export async function renewCollectionRunLease(
     .where(and(
       eq(schema.collectionAccountLock.xAccountId, xAccountId),
       eq(schema.collectionAccountLock.feedRunId, runId),
+      sql`${schema.collectionAccountLock.leaseExpiresAt} > ${now}`,
     ))
     .returning({ feedRunId: schema.collectionAccountLock.feedRunId });
   return Boolean(lock);
@@ -595,7 +656,62 @@ export async function getCollectionRunForUser(
     .innerJoin(schema.xAccount, eq(schema.xAccount.id, schema.feedRun.xAccountId))
     .where(and(
       eq(schema.feedRun.id, runId),
+      eq(schema.feedRun.kind, "COLLECTION"),
       eq(schema.feedRun.xAccountId, xAccountId),
+      eq(schema.xAccount.userId, userId),
+    ))
+    .limit(1);
+  return run;
+}
+
+export async function getClassificationRunForUser(
+  db: DatabaseClient,
+  userId: string,
+  xAccountId: string,
+  runId: string,
+) {
+  const [run] = await db
+    .select({
+      id: schema.feedRun.id,
+      status: schema.feedRun.status,
+      mode: schema.feedRun.classificationMode,
+      claimed: schema.feedRun.classificationClaimed,
+      processed: schema.feedRun.classificationProcessed,
+      classified: schema.feedRun.classificationSucceeded,
+      failed: schema.feedRun.classificationFailed,
+      failureReasons: schema.feedRun.classificationFailureReasons,
+      errorCode: schema.feedRun.classificationErrorCode,
+      errorMessage: schema.feedRun.errorMessage,
+    })
+    .from(schema.feedRun)
+    .innerJoin(schema.xAccount, eq(schema.xAccount.id, schema.feedRun.xAccountId))
+    .where(and(
+      eq(schema.feedRun.id, runId),
+      eq(schema.feedRun.kind, "CLASSIFICATION"),
+      eq(schema.feedRun.xAccountId, xAccountId),
+      eq(schema.xAccount.userId, userId),
+    ))
+    .limit(1);
+  return run;
+}
+
+export async function getActiveClassificationRunForUser(
+  db: DatabaseClient,
+  userId: string,
+  xAccountId: string,
+) {
+  const [run] = await db
+    .select({ id: schema.feedRun.id })
+    .from(schema.feedRun)
+    .innerJoin(schema.xAccount, eq(schema.xAccount.id, schema.feedRun.xAccountId))
+    .innerJoin(
+      schema.collectionAccountLock,
+      eq(schema.collectionAccountLock.feedRunId, schema.feedRun.id),
+    )
+    .where(and(
+      eq(schema.feedRun.xAccountId, xAccountId),
+      eq(schema.feedRun.kind, "CLASSIFICATION"),
+      eq(schema.feedRun.status, "RUNNING"),
       eq(schema.xAccount.userId, userId),
     ))
     .limit(1);
@@ -701,7 +817,11 @@ export async function expireCollectionRunIfLeaseElapsed(
         status: "FAILED",
         phase: "COMPLETED",
         finishedAt: now,
-        errorMessage: "COLLECTION_JOB_LEASE_EXPIRED",
+        errorMessage: sql`CASE
+          WHEN ${schema.feedRun.kind} = 'CLASSIFICATION'
+            THEN 'CLASSIFICATION_JOB_LEASE_EXPIRED'
+          ELSE 'COLLECTION_JOB_LEASE_EXPIRED'
+        END`,
       })
       .where(and(
         eq(schema.feedRun.id, runId),

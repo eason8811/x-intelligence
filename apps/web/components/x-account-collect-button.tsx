@@ -26,8 +26,8 @@ interface CollectionJobResponse {
 }
 
 const collectionErrorMessages: Record<string, string> = {
-  COLLECTION_ALREADY_RUNNING: "该账号已有采集任务正在运行。",
-  CLASSIFICATION_ALREADY_RUNNING: "该账号已有分类任务正在运行，请完成后再启动组合操作。",
+  COLLECTION_ALREADY_RUNNING: "该账号已有采集或分类任务正在运行。",
+  CLASSIFICATION_ALREADY_RUNNING: "该账号已有采集或分类任务正在运行，请完成后再启动组合操作。",
   COLLECTION_FAILED: "采集失败。请查看采集记录中的安全错误码。",
   ACCOUNT_NOT_FOUND: "找不到这个已连接账号。",
   ACCOUNT_SESSION_INVALID: "账号会话无效，请重新绑定 X 账号。",

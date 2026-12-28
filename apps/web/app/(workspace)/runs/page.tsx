@@ -55,7 +55,7 @@ export default async function RunsPage() {
     } else {
       const xAccountIds = await listXAccountIdsForUser(database.db, user.id);
       hasXAccount = xAccountIds.length > 0;
-      runs = await listFeedRuns(database.db, xAccountIds, RUNS_LIMIT);
+      runs = await listFeedRuns(database.db, xAccountIds, RUNS_LIMIT, true);
     }
   } catch {
     databaseUnavailable = "query";
@@ -79,7 +79,7 @@ export default async function RunsPage() {
               采集记录
             </h1>
             <p className="text-sm leading-6 text-muted-foreground">
-              查看最近 {RUNS_LIMIT} 次采集任务的状态、采集数量和安全错误码。
+              查看最近 {RUNS_LIMIT} 次采集与分类任务的状态、处理数量和安全错误码。
             </p>
           </div>
           <span className="flex size-11 items-center justify-center rounded-lg bg-primary/10 text-primary">
@@ -125,7 +125,7 @@ export default async function RunsPage() {
                 <div className="min-w-0 space-y-1">
                   <CardTitle className="flex flex-wrap items-center gap-2 text-base">
                     <Clock3 className="size-4 text-muted-foreground" aria-hidden="true" />
-                    采集运行
+                    {run.kind === "CLASSIFICATION" ? "分类运行" : "采集运行"}
                   </CardTitle>
                   <CardDescription className="font-mono text-xs [overflow-wrap:anywhere]">
                     {run.id}
@@ -135,16 +135,37 @@ export default async function RunsPage() {
               </CardHeader>
               <CardContent className="gap-4 border-t pt-4">
                 <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-                  <div className="space-y-1">
-                    <dt className="text-xs text-muted-foreground">采集帖子</dt>
-                    <dd className="font-medium tabular-nums">
-                      {run.collectedCount} / {run.targetCount}
-                    </dd>
-                  </div>
-                  <div className="space-y-1">
-                    <dt className="text-xs text-muted-foreground">滚动次数</dt>
-                    <dd className="font-medium tabular-nums">{run.scrollCount}</dd>
-                  </div>
+                  {run.kind === "CLASSIFICATION" ? (
+                    <>
+                      <div className="space-y-1">
+                        <dt className="text-xs text-muted-foreground">
+                          {run.classificationMode === "FAILED" ? "重试失败" : "分类待处理"}
+                        </dt>
+                        <dd className="font-medium tabular-nums">
+                          {run.classificationProcessed} / {run.classificationClaimed}
+                        </dd>
+                      </div>
+                      <div className="space-y-1">
+                        <dt className="text-xs text-muted-foreground">成功 / 失败</dt>
+                        <dd className="font-medium tabular-nums">
+                          {run.classificationSucceeded} / {run.classificationFailed}
+                        </dd>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="space-y-1">
+                        <dt className="text-xs text-muted-foreground">采集帖子</dt>
+                        <dd className="font-medium tabular-nums">
+                          {run.collectedCount} / {run.targetCount}
+                        </dd>
+                      </div>
+                      <div className="space-y-1">
+                        <dt className="text-xs text-muted-foreground">滚动次数</dt>
+                        <dd className="font-medium tabular-nums">{run.scrollCount}</dd>
+                      </div>
+                    </>
+                  )}
                   <div className="space-y-1">
                     <dt className="text-xs text-muted-foreground">开始时间</dt>
                     <dd className="text-sm">{formatDate(run.startedAt)}</dd>
@@ -160,13 +181,20 @@ export default async function RunsPage() {
                     </dd>
                   </div>
                 </dl>
-                {run.errorMessage ? (
+                {run.errorMessage || run.classificationErrorCode ? (
                   <Alert variant="destructive">
-                    <AlertTitle>采集错误</AlertTitle>
+                    <AlertTitle>{run.kind === "CLASSIFICATION" ? "分类错误" : "采集错误"}</AlertTitle>
                     <AlertDescription>
-                      安全错误码：<code>{run.errorMessage}</code>
+                      安全错误码：<code>{run.errorMessage ?? run.classificationErrorCode}</code>
                     </AlertDescription>
                   </Alert>
+                ) : null}
+                {run.kind === "CLASSIFICATION" && run.classificationFailureReasons.length > 0 ? (
+                  <p className="text-sm text-muted-foreground">
+                    分类失败原因：{run.classificationFailureReasons
+                      .map(({ code, count }) => `${code} × ${count}`)
+                      .join("，")}
+                  </p>
                 ) : null}
               </CardContent>
             </Card>

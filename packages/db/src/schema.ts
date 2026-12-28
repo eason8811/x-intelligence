@@ -27,6 +27,14 @@ export const collectionPhaseEnum = pgEnum("collection_phase", [
   "CLASSIFYING",
   "COMPLETED",
 ]);
+export const feedRunKindEnum = pgEnum("feed_run_kind", [
+  "COLLECTION",
+  "CLASSIFICATION",
+]);
+export const accountClassificationModeEnum = pgEnum("account_classification_mode", [
+  "PENDING",
+  "FAILED",
+]);
 export const classificationStatusEnum = pgEnum("classification_status", [
   "PENDING",
   "PROCESSING",
@@ -198,8 +206,10 @@ export const feedRun = pgTable(
     startedAt: time("started_at").notNull().defaultNow(),
     finishedAt: time("finished_at"),
     status: runStatusEnum("status").notNull().default("RUNNING"),
+    kind: feedRunKindEnum("kind").notNull().default("COLLECTION"),
     phase: collectionPhaseEnum("phase").notNull().default("COLLECTING"),
     classifyAfterCollection: boolean("classify_after_collection").notNull().default(false),
+    classificationMode: accountClassificationModeEnum("classification_mode"),
     targetCount: integer("target_count").notNull(),
     collectedCount: integer("collected_count").notNull().default(0),
     scrollCount: integer("scroll_count").notNull().default(0),
