@@ -1,20 +1,71 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { authClient } from "@/lib/auth-client";
+import { EMAIL_OTP_COOLDOWN_SECONDS } from "@/lib/email-otp-policy";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 
+function getCooldownSeconds(error: unknown): number | null {
+  if (!error || typeof error !== "object") return null;
+  const record = error as Record<string, unknown>;
+  const nestedData = record.data;
+  const candidates = [
+    record,
+    nestedData && typeof nestedData === "object"
+      ? nestedData as Record<string, unknown>
+      : null,
+  ].filter((candidate): candidate is Record<string, unknown> => candidate !== null);
+
+  for (const candidate of candidates) {
+    const retryAfterSeconds = candidate.retryAfterSeconds;
+    if (typeof retryAfterSeconds === "number" && Number.isFinite(retryAfterSeconds)) {
+      return Math.max(1, Math.ceil(retryAfterSeconds));
+    }
+    if (
+      candidate.code === "EMAIL_OTP_COOLDOWN_ACTIVE" ||
+      candidate.code === "TOO_MANY_REQUESTS" ||
+      candidate.status === 429
+    ) {
+      return EMAIL_OTP_COOLDOWN_SECONDS;
+    }
+  }
+
+  return null;
+}
+
 export function AuthForm({ mode }: { mode: "login" | "register" }) {
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [sendFailed, setSendFailed] = useState(false);
   const [verificationEmail, setVerificationEmail] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [cooldownUntil, setCooldownUntil] = useState<number | null>(null);
+  const [cooldownRemaining, setCooldownRemaining] = useState(0);
   const isRegister = mode === "register";
+
+  useEffect(() => {
+    if (cooldownUntil === null) return;
+
+    const updateRemaining = () => {
+      const remaining = Math.max(0, Math.ceil((cooldownUntil - Date.now()) / 1000));
+      setCooldownRemaining(remaining);
+      if (remaining === 0) setCooldownUntil(null);
+    };
+
+    const timer = window.setInterval(updateRemaining, 1000);
+    return () => window.clearInterval(timer);
+  }, [cooldownUntil]);
+
+  function startCooldown(seconds: number) {
+    const duration = Math.max(1, Math.ceil(seconds));
+    setCooldownUntil(Date.now() + duration * 1000);
+    setCooldownRemaining(duration);
+  }
 
   function finishSignIn() {
     router.replace("/dashboard");
@@ -25,6 +76,7 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
     event.preventDefault();
     setPending(true);
     setFailed(false);
+    setSendFailed(false);
     setNotice(null);
     const form = new FormData(event.currentTarget);
 
@@ -56,7 +108,7 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
           return;
         }
         setVerificationEmail(email);
-        setNotice("验证码已发送。请在 5 分钟内输入邮件中的 6 位数字。");
+        await requestVerificationCode(email, "验证码已发送。请在 5 分钟内输入邮件中的 6 位数字。");
         return;
       }
 
@@ -68,7 +120,7 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
       if (result.error) {
         if (result.error.code === "EMAIL_NOT_VERIFIED") {
           setVerificationEmail(email);
-          setNotice("这个邮箱尚未验证。我们已发送新的验证码。");
+          await requestVerificationCode(email, "这个邮箱尚未验证，请查看新验证码邮件。");
         } else {
           setFailed(true);
         }
@@ -82,23 +134,38 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
     }
   }
 
-  async function resendCode() {
-    if (!verificationEmail) return;
-    setPending(true);
+  async function requestVerificationCode(email: string, sentNotice: string) {
     setFailed(false);
+    setSendFailed(false);
     setNotice(null);
     try {
       const result = await authClient.emailOtp.sendVerificationOtp({
-        email: verificationEmail,
+        email,
         type: "email-verification",
       });
       if (result.error) {
-        setFailed(true);
+        const retryAfterSeconds = getCooldownSeconds(result.error);
+        startCooldown(retryAfterSeconds ?? EMAIL_OTP_COOLDOWN_SECONDS);
+        if (retryAfterSeconds !== null) {
+          setNotice(`验证码发送过于频繁，请等待 ${retryAfterSeconds} 秒后重试。`);
+        } else {
+          setSendFailed(true);
+        }
         return;
       }
-      setNotice("新验证码已发送，请在 5 分钟内使用。");
+      startCooldown(EMAIL_OTP_COOLDOWN_SECONDS);
+      setNotice(sentNotice);
     } catch {
-      setFailed(true);
+      startCooldown(EMAIL_OTP_COOLDOWN_SECONDS);
+      setSendFailed(true);
+    }
+  }
+
+  async function resendCode() {
+    if (!verificationEmail || cooldownRemaining > 0) return;
+    setPending(true);
+    try {
+      await requestVerificationCode(verificationEmail, "新验证码已发送，请在 5 分钟内使用。");
     } finally {
       setPending(false);
     }
@@ -115,6 +182,14 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
             </AlertDescription>
           </Alert>
         ) : null}
+        {sendFailed ? (
+          <Alert variant="destructive" role="alert">
+            <AlertTitle>验证码发送失败</AlertTitle>
+            <AlertDescription>
+              请稍后再试。为了保护邮箱，重新发送按钮会在冷却结束后恢复。
+            </AlertDescription>
+          </Alert>
+        ) : null}
         {notice ? (
           <Alert role="status">
             <AlertTitle>验证邮箱</AlertTitle>
@@ -123,7 +198,7 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
         ) : null}
 
         <p className="text-sm text-muted-foreground">
-          验证码已发送到 <span className="font-medium text-foreground">{verificationEmail}</span>
+          邮箱：<span className="font-medium text-foreground">{verificationEmail}</span>
         </p>
         <form onSubmit={submit} className="flex flex-col gap-5">
           <Field>
@@ -145,8 +220,13 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
           </Button>
         </form>
         <div className="flex flex-wrap items-center gap-3">
-          <Button type="button" variant="outline" onClick={() => void resendCode()} disabled={pending}>
-            重新发送验证码
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => void resendCode()}
+            disabled={pending || cooldownRemaining > 0}
+          >
+            {cooldownRemaining > 0 ? `重新发送验证码（${cooldownRemaining} 秒）` : "重新发送验证码"}
           </Button>
           <Button
             type="button"
@@ -155,6 +235,9 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
               setVerificationEmail(null);
               setNotice(null);
               setFailed(false);
+              setSendFailed(false);
+              setCooldownUntil(null);
+              setCooldownRemaining(0);
             }}
             disabled={pending}
           >

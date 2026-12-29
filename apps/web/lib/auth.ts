@@ -1,9 +1,13 @@
 import "server-only";
+import { createHmac } from "node:crypto";
 import { betterAuth, type BetterAuthOptions } from "better-auth";
+import { APIError, createAuthMiddleware } from "better-auth/api";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { emailOTP } from "better-auth/plugins";
+import { claimAuthEmailOtpCooldown } from "@x-intelligence/db";
 import * as schema from "@x-intelligence/db";
 import { getWebDatabase } from "@/lib/database";
+import { EMAIL_OTP_COOLDOWN_SECONDS } from "@/lib/email-otp-policy";
 
 type AuthInstance = ReturnType<typeof betterAuth>;
 
@@ -44,6 +48,7 @@ export function getAuth(): AuthInstance {
         session: schema.authSession,
         account: schema.authAccount,
         verification: schema.authVerification,
+        rateLimit: schema.authRateLimit,
       },
     }),
     emailAndPassword: {
@@ -53,9 +58,44 @@ export function getAuth(): AuthInstance {
       maxPasswordLength: 128,
     },
     emailVerification: {
-      sendOnSignUp: true,
-      sendOnSignIn: true,
+      sendOnSignUp: false,
+      sendOnSignIn: false,
       autoSignInAfterVerification: true,
+    },
+    rateLimit: { storage: "database" },
+    hooks: {
+      before: createAuthMiddleware(async (ctx) => {
+        const isEmailOtpRequest = ctx.path === "/email-otp/send-verification-otp";
+        const isDefaultVerificationEmailRequest = ctx.path === "/send-verification-email";
+        if (!isEmailOtpRequest && !isDefaultVerificationEmailRequest) return;
+        const body = ctx.body;
+        if (!body || typeof body !== "object") return;
+        const requestBody = body as { email?: unknown; type?: unknown };
+        if (
+          (isEmailOtpRequest && requestBody.type !== "email-verification") ||
+          typeof requestBody.email !== "string"
+        ) return;
+
+        const normalizedEmail = requestBody.email.trim().toLowerCase();
+        if (!normalizedEmail) return;
+        const emailHash = createHmac("sha256", secret).update(normalizedEmail).digest("hex");
+        const cooldown = await claimAuthEmailOtpCooldown(
+          database.db,
+          emailHash,
+          EMAIL_OTP_COOLDOWN_SECONDS,
+        );
+        if (!cooldown.allowed) {
+          throw new APIError(
+            "TOO_MANY_REQUESTS",
+            {
+              code: "EMAIL_OTP_COOLDOWN_ACTIVE",
+              message: "验证码发送过于频繁，请稍后重试。",
+              retryAfterSeconds: cooldown.retryAfterSeconds,
+            },
+            { "Retry-After": String(cooldown.retryAfterSeconds) },
+          );
+        }
+      }),
     },
     session: {
       expiresIn: 60 * 60 * 24 * 30,

@@ -5,6 +5,7 @@ import {
   text,
   timestamp,
   integer,
+  bigint,
   boolean,
   jsonb,
   uuid,
@@ -137,6 +138,16 @@ export const authVerification = pgTable(
   },
   (t) => [index("app_verification_identifier_idx").on(t.identifier)],
 );
+export const authEmailOtpCooldown = pgTable("app_email_otp_cooldown", {
+  emailHash: text("email_hash").primaryKey(),
+  nextAllowedAt: time("next_allowed_at").notNull(),
+  updatedAt: time("updated_at").notNull().defaultNow(),
+});
+export const authRateLimit = pgTable("app_rate_limit", {
+  key: text("key").primaryKey(),
+  count: integer("count").notNull(),
+  lastRequest: bigint("last_request", { mode: "number" }).notNull(),
+});
 export const xAccount = pgTable(
   "x_account",
   {

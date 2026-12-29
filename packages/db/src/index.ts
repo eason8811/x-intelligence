@@ -40,6 +40,52 @@ type Database = ReturnType<typeof createDatabase>["db"];
 export type DatabaseClient = Database;
 type DatabaseInsertClient = Pick<Database, "insert">;
 
+export async function claimAuthEmailOtpCooldown(
+  db: DatabaseClient,
+  emailHash: string,
+  cooldownSeconds: number,
+): Promise<{ allowed: boolean; retryAfterSeconds: number }> {
+  if (!/^[a-f0-9]{64}$/.test(emailHash)) {
+    throw new TypeError("emailHash must be a SHA-256 hex digest");
+  }
+  if (!Number.isInteger(cooldownSeconds) || cooldownSeconds < 1 || cooldownSeconds > 3600) {
+    throw new RangeError("cooldownSeconds must be an integer from 1 to 3600");
+  }
+
+  const cooldownDeadline = sql`now() + (${cooldownSeconds} * interval '1 second')`;
+  const [claimed] = await db
+    .insert(schema.authEmailOtpCooldown)
+    .values({
+      emailHash,
+      nextAllowedAt: cooldownDeadline,
+      updatedAt: sql`now()`,
+    })
+    .onConflictDoUpdate({
+      target: schema.authEmailOtpCooldown.emailHash,
+      set: {
+        nextAllowedAt: cooldownDeadline,
+        updatedAt: sql`now()`,
+      },
+      where: sql`${schema.authEmailOtpCooldown.nextAllowedAt} <= now()`,
+    })
+    .returning({ emailHash: schema.authEmailOtpCooldown.emailHash });
+
+  if (claimed) return { allowed: true, retryAfterSeconds: 0 };
+
+  const [activeCooldown] = await db
+    .select({
+      retryAfterSeconds: sql<number>`ceil(extract(epoch from ${schema.authEmailOtpCooldown.nextAllowedAt} - now()))`.mapWith(Number),
+    })
+    .from(schema.authEmailOtpCooldown)
+    .where(eq(schema.authEmailOtpCooldown.emailHash, emailHash))
+    .limit(1);
+
+  return {
+    allowed: false,
+    retryAfterSeconds: Math.max(1, activeCooldown?.retryAfterSeconds ?? cooldownSeconds),
+  };
+}
+
 export class CollectionAlreadyRunningError extends Error {
   constructor() {
     super("COLLECTION_ALREADY_RUNNING");
