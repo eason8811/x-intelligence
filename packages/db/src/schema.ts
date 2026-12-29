@@ -144,7 +144,8 @@ export const authEmailOtpCooldown = pgTable("app_email_otp_cooldown", {
   updatedAt: time("updated_at").notNull().defaultNow(),
 });
 export const authRateLimit = pgTable("app_rate_limit", {
-  key: text("key").primaryKey(),
+  id: text("id").primaryKey().default(sql`gen_random_uuid()::text`),
+  key: text("key").notNull().unique(),
   count: integer("count").notNull(),
   lastRequest: bigint("last_request", { mode: "number" }).notNull(),
 });
