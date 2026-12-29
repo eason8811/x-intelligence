@@ -4,9 +4,10 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getAuth } from "@/lib/auth";
 
-export const getCurrentSession = cache(async () =>
-  getAuth().api.getSession({ headers: await headers() }),
-);
+export const getCurrentSession = cache(async () => {
+  const session = await getAuth().api.getSession({ headers: await headers() });
+  return session?.user.emailVerified ? session : null;
+});
 
 export const requireCurrentUser = cache(async () => {
   const session = await getCurrentSession();

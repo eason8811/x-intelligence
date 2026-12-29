@@ -20,7 +20,9 @@ const collectionLeaseMs = 15 * 60 * 1000;
 interface StartCollectionRequest {
   userId: string;
   accountId: string;
+  targetCount: number;
   classifyAfterCollection: boolean;
+  classificationTargetCount: number | null;
 }
 
 function parseStartRequest(value: unknown): StartCollectionRequest | undefined {
@@ -29,12 +31,21 @@ function parseStartRequest(value: unknown): StartCollectionRequest | undefined {
   if (
     typeof record.userId !== "string" || record.userId.length < 1 || record.userId.length > 128 ||
     typeof record.accountId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(record.accountId) ||
-    (record.classifyAfterCollection !== undefined && typeof record.classifyAfterCollection !== "boolean")
+    (record.targetCount !== undefined && (!Number.isInteger(record.targetCount) || Number(record.targetCount) < 1 || Number(record.targetCount) > 60)) ||
+    (record.classifyAfterCollection !== undefined && typeof record.classifyAfterCollection !== "boolean") ||
+    (record.classificationTargetCount !== undefined && (!Number.isInteger(record.classificationTargetCount) || Number(record.classificationTargetCount) < 0 || Number(record.classificationTargetCount) > 25))
   ) return undefined;
+  const classificationTargetCount = typeof record.classificationTargetCount === "number"
+    ? record.classificationTargetCount
+    : null;
   return {
     userId: record.userId,
     accountId: record.accountId,
-    classifyAfterCollection: record.classifyAfterCollection === true,
+    targetCount: typeof record.targetCount === "number" ? record.targetCount : 20,
+    classifyAfterCollection: classificationTargetCount === null
+      ? record.classifyAfterCollection === true
+      : classificationTargetCount > 0,
+    classificationTargetCount,
   };
 }
 
@@ -81,8 +92,9 @@ export async function POST(request: Request): Promise<Response> {
 
     const runId = await beginDurableCollectionRun(connection.db, {
       xAccountId: input.accountId,
-      targetCount: 20,
+      targetCount: input.targetCount,
       classifyAfterCollection: input.classifyAfterCollection,
+      classificationTargetCount: input.classificationTargetCount,
       leaseDurationMs: collectionLeaseMs,
     });
     if (!runId) {
@@ -105,6 +117,8 @@ export async function POST(request: Request): Promise<Response> {
       status: "RUNNING",
       phase: "COLLECTING",
       classifyAfterCollection: input.classifyAfterCollection,
+      targetCount: input.targetCount,
+      classificationTargetCount: input.classificationTargetCount,
     }, { status: 202, headers: { "cache-control": "no-store" } });
   } catch {
     return Response.json({ code: "COLLECTION_SERVICE_UNAVAILABLE" }, { status: 503 });

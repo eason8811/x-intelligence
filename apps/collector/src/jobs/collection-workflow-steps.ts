@@ -33,6 +33,8 @@ export interface DurableCollectionInput {
   userId: string;
   accountId: string;
   classifyAfterCollection: boolean;
+  targetCount?: number;
+  classificationTargetCount?: number | null;
 }
 
 export interface CollectionStepResult {
@@ -98,12 +100,14 @@ export async function collectAccountStep(
       );
       if (!leaseRenewed) throw new Error("COLLECTION_JOB_LEASE_LOST");
 
+      const targetCount = input.targetCount ?? 20;
       const result = await probeForYou(
         new TwitterMonitorForYouSource(credentials),
-        20,
-        1,
+        Math.min(targetCount, 20),
+        Math.ceil(targetCount / 20),
         AbortSignal.timeout(120_000),
       );
+      const observations = result.observations.slice(0, targetCount);
       const leaseStillOwned = await renewCollectionRunLease(
         db,
         input.accountId,
@@ -113,11 +117,11 @@ export async function collectAccountStep(
       if (!leaseStillOwned) throw new Error("COLLECTION_JOB_LEASE_LOST");
       await completeFeedRun(db, {
         runId: input.runId,
-        observations: result.observations,
+        observations,
         pagesFetched: result.pagesFetched,
         continueForClassification: input.classifyAfterCollection,
       });
-      return { collectedCount: result.observations.length };
+      return { collectedCount: observations.length };
     });
     return { ok: true, collectedCount: result.collectedCount };
   } catch (error) {
@@ -148,6 +152,7 @@ export async function markCollectionClassifyingStep(
 
 export async function classifyAccountBatchStep(
   input: DurableCollectionInput,
+  limit = 1,
 ): Promise<DurableClassificationProgress> {
   "use step";
   const apiKey = process.env.JEV_API_KEY?.trim();
@@ -168,10 +173,11 @@ export async function classifyAccountBatchStep(
       db,
       classifier,
       input.accountId,
-      1,
+      limit,
       "pending",
       undefined,
       input.runId,
+      input.userId,
     );
     return {
       claimed: result.claimed,

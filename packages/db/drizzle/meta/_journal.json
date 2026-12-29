@@ -64,6 +64,20 @@
       "when": 1798426459570,
       "tag": "0008_hot_ultragirl",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798528699057,
+      "tag": "0009_wise_silver_surfer",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798529352126,
+      "tag": "0010_adorable_gamma_corps",
+      "breakpoints": true
     }
   ]
 }

@@ -1,6 +1,7 @@
 import "server-only";
 import { betterAuth, type BetterAuthOptions } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
+import { emailOTP } from "better-auth/plugins";
 import * as schema from "@x-intelligence/db";
 import { getWebDatabase } from "@/lib/database";
 
@@ -47,15 +48,56 @@ export function getAuth(): AuthInstance {
     }),
     emailAndPassword: {
       enabled: true,
-      requireEmailVerification: false,
+      requireEmailVerification: true,
       minPasswordLength: 12,
       maxPasswordLength: 128,
+    },
+    emailVerification: {
+      sendOnSignUp: true,
+      sendOnSignIn: true,
+      autoSignInAfterVerification: true,
     },
     session: {
       expiresIn: 60 * 60 * 24 * 30,
       updateAge: 60 * 60 * 24,
     },
     telemetry: { enabled: false },
+    plugins: [
+      emailOTP({
+        otpLength: 6,
+        expiresIn: 5 * 60,
+        allowedAttempts: 5,
+        rateLimit: { window: 60, max: 3 },
+        storeOTP: "hashed",
+        overrideDefaultEmailVerification: true,
+        async sendVerificationOTP({ email, otp, type }) {
+          if (type !== "email-verification") {
+            throw new Error("EMAIL_DELIVERY_TYPE_UNSUPPORTED");
+          }
+
+          const apiKey = process.env.RESEND_API_KEY?.trim();
+          const sender = process.env.AUTH_EMAIL_FROM?.trim();
+          if (!apiKey || !sender) throw new Error("EMAIL_DELIVERY_CONFIG_MISSING");
+
+          const response = await fetch("https://api.resend.com/emails", {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${apiKey}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              from: sender,
+              to: [email],
+              subject: "X Intelligence 邮箱验证码",
+              text: `你的 X Intelligence 邮箱验证码是 ${otp}，5 分钟内有效。若你没有注册，请忽略这封邮件。`,
+            }),
+            cache: "no-store",
+            signal: AbortSignal.timeout(10_000),
+          });
+          if (!response.ok) throw new Error("EMAIL_DELIVERY_FAILED");
+        },
+      }),
+    ],
   };
   const auth = betterAuth(options);
   globalForAuth.xIntelligenceAuth = auth;

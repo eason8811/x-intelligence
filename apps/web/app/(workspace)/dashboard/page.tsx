@@ -10,7 +10,11 @@ import {
   LoaderCircle,
   TriangleAlert,
 } from "lucide-react";
-import { getDashboardStats, listXAccountIdsForUser } from "@x-intelligence/db";
+import {
+  getDashboardStats,
+  getUserClassificationUsage,
+  listXAccountIdsForUser,
+} from "@x-intelligence/db";
 import type { ClassificationStatus, Topic } from "@x-intelligence/shared";
 import { HydrationSafeEffect, HydrationSafeEffects } from "@/components/hydration-safe-effect";
 import { NavigationButton } from "@/components/navigation-button";
@@ -72,6 +76,7 @@ function formatDate(value: Date | null): string {
 export default async function DashboardPage() {
   const user = await requireCurrentUser();
   let stats: Awaited<ReturnType<typeof getDashboardStats>> | null = null;
+  let usage: Awaited<ReturnType<typeof getUserClassificationUsage>> | null = null;
   let hasXAccount = false;
   let databaseUnavailable: "configuration" | "query" | null = null;
 
@@ -82,7 +87,10 @@ export default async function DashboardPage() {
     } else {
       const xAccountIds = await listXAccountIdsForUser(database.db, user.id);
       hasXAccount = xAccountIds.length > 0;
-      stats = await getDashboardStats(database.db, xAccountIds);
+      [stats, usage] = await Promise.all([
+        getDashboardStats(database.db, xAccountIds),
+        getUserClassificationUsage(database.db, user.id),
+      ]);
     }
   } catch {
     databaseUnavailable = "query";
@@ -209,6 +217,54 @@ export default async function DashboardPage() {
               ]}
             </HydrationSafeEffects>
           </div>
+
+          {usage ? (
+            <HydrationSafeEffect
+              asChild
+              inView
+              fade
+              slide={{ direction: "up", offset: 12 }}
+              blur={{ initialBlur: 2 }}
+            >
+              <Card>
+                <CardHeader>
+                  <CardTitle>分类用量</CardTitle>
+                  <CardDescription>
+                    按当前工具用户归属记录；月份按 UTC 计算。
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="grid gap-4 sm:grid-cols-4">
+                  <div>
+                    <p className="text-sm text-muted-foreground">累计成功分类帖子</p>
+                    <p className="text-2xl font-semibold tabular-nums">
+                      {usage.classifiedPostCount.toLocaleString("zh-CN")}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-sm text-muted-foreground">本月成功分类帖子</p>
+                    <p className="text-2xl font-semibold tabular-nums">
+                      {usage.monthClassifiedPostCount.toLocaleString("zh-CN")}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-sm text-muted-foreground">累计分类请求尝试</p>
+                    <p className="text-2xl font-semibold tabular-nums">
+                      {usage.classificationRequestCount.toLocaleString("zh-CN")}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-sm text-muted-foreground">本月分类请求尝试</p>
+                    <p className="text-2xl font-semibold tabular-nums">
+                      {usage.monthClassificationRequestCount.toLocaleString("zh-CN")}
+                    </p>
+                  </div>
+                  <p className="text-xs text-muted-foreground sm:col-span-4">
+                    请求尝试数用于后续用量核算；尚未配置收费规则。上线前未记录用户归属的历史分类不纳入这些数字。
+                  </p>
+                </CardContent>
+              </Card>
+            </HydrationSafeEffect>
+          ) : null}
 
           <div className="grid gap-4 xl:grid-cols-2">
             <HydrationSafeEffect

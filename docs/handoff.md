@@ -2088,4 +2088,18 @@ Collector 的 For You 采集入口已迁入 Next.js Route Handler：Web 代理�
 
 为补齐持久任务恢复，采集状态 GET 现在允许不带 `jobId`：Collector 只按已认证用户 ID、X 账号 ID 和持久账号锁查找活动采集运行；Web 刷新页面后会重新连接该任务并恢复采集/分类模式与进度。无活动运行时返回 `IDLE`。本次没有 schema 或 migration 变化，也没有启用自动调度。
 
-本次本地 DB、Collector、Web 类型检查与 lint，以及 Collector/Web production build 均通过。新加的页面刷新恢复路径仍需在部署后进行浏览器验收：在任务运行时刷新账号设置页，确认进度继续更新，并在运行完成后确认账号锁释放。还需在隔离环境验证工作流中断/过期租约和失败后手动重试语义；生产没有待分类或失败帖子，不应人为制造生产失败。自动调度继续关闭，直到上述恢复、失败重试和并发锁验收完成；启用前还需明确每账号是否可配置、采集间隔、是否自动分类及 Jev 用量边界。
+本次本地 DB、Collector、Web 类型检查与 lint，以及 Collector/Web production build 均通过。部署后用户在任务运行时刷新账号设置页两次，均看到进度重新出现并最终完成；SQL 核对到两条近期运行均为 `SUCCESS` / `COMPLETED`，且 `lock_held=false`。这验证了正常完成路径上的刷新恢复和锁释放，不代表中断工作流恢复或并发竞争已经验收。
+
+用户已在生产用同一账号并发触发采集并确认账号级互斥行为符合预期。刷新恢复、并发锁和失败分类手动重试的正常路径均已通过用户验收。失败重试截图显示账号页失败数从 33 降至 0、已分类从 179 增至 212、待处理为 79；界面报告本批 13 条全部成功。用户还用合成的过期租约记录验证状态轮询会将采集运行标记为 `FAILED` / `COMPLETED`，错误码为 `COLLECTION_JOB_LEASE_EXPIRED`，并释放账号锁；测试运行 ID 为 `c439667a-c45c-40b0-a66e-f496502f7aaf`。用户随后确认 Vercel Workflow worker 中断后的自动重放验证通过，恢复门槛已完成。自动调度仍未启用；下一步先确定每账号是否可配置、采集间隔、是否自动分类以及 Jev 用量上限，再实现调度入口和暂停/恢复行为。
+
+## 邮箱验证、自动采集计划与分类用量（2026-12-29）
+
+用户选择 Resend REST API 发送注册验证码。Better Auth 现要求邮箱验证，验证码使用 Email OTP 插件保存哈希、5 分钟过期、最多 5 次校验；Resend 只从服务端调用。Web 需要配置 `RESEND_API_KEY` 与 `AUTH_EMAIL_FROM`，并先验证发件域名。未验证的旧会话在 Web session helper 中拒绝；未验证账号登录会触发新的验证码。此处只完成代码与静态验证，尚未配置生产 Resend 凭据或真实邮件验收。
+
+每个已连接 X 账号可保存一个自动采集计划：五字段 CRON、IANA 时区、采集目标 1–60 条、自动分类 0–25 条（0 为关闭）；默认关闭，分类默认关闭。CRON 预设与文本输入联动，应用端拒绝小于 15 分钟的频率。数据库中 `app_user.last_scheduled_collection_started_at` 在 run 创建事务内按数据库时间限制同一工具用户的自动启动间隔；计划行、账号锁和 run 记录也在同一事务中原子更新。错过的计划合并为一次运行。手动采集不受自动调度的 15 分钟门槛影响。
+
+Collector 配置了 Vercel Schedules 静态 dispatcher，每 15 分钟读取 Neon 中到期计划并启动现有持久 Workflow；它必须使用 `CRON_SECRET`。账号页保存计划通过 Web 到 Collector 的内部令牌路由。Vercel Schedules 仍为 Beta，启动时间存在 jitter，可能晚于设定时间；系统会合并错过的计划触发，不补发积压任务。每次 dispatcher 最多检查 25 个到期计划，跳过的有效计划会推进到下一次表达式时间，并记录最近评估时间，避免被长期重复选中。生产部署该配置后会启动 dispatcher，但所有用户计划初始关闭；用户逐个启用后才会启动采集。生产 migration 尚未应用。
+
+`post_classification_attempt` 新增 `user_id`、`x_account_id`，新分类请求记录归属；Dashboard 显示累计/本月成功分类帖数与分类请求尝试数，月份按 UTC。历史 attempt 没有用户归属，不进行猜测回填；请求尝试数用于未来用量核算，但当前没有收费规则。增量 migrations 为 `packages/db/drizzle/0009_wise_silver_surfer.sql` 和 `packages/db/drizzle/0010_adorable_gamma_corps.sql`；后者增加 dispatcher 公平轮转所需的计划最近评估时间。
+
+本地 DB、Collector、Web 类型检查与 lint，Drizzle migration 一致性检查，以及 Collector/Web production build 均通过。未运行测试、未连接生产 Neon、未发送 Resend 邮件、未执行 migration、未部署。上线前需依序在 Neon 应用 migration 0009、0010，在 Web 配置 Resend 变量，在 Collector 配置 `CRON_SECRET`，再分别部署 Web 与 Collector；部署后验证注册收码/过期和重发、计划保存与暂停、15 分钟用户级门槛、目标数裁剪、最多 25 条分类，以及新用量记录的用户归属。Vercel Schedules dispatcher 可先部署，但应保持所有用户计划关闭，直至这些生产验收完成。

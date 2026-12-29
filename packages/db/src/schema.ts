@@ -83,6 +83,7 @@ export const authUser = pgTable("app_user", {
   name: text("name").notNull(),
   email: text("email").notNull().unique(),
   emailVerified: boolean("email_verified").notNull().default(false),
+  lastScheduledCollectionStartedAt: time("last_scheduled_collection_started_at"),
   image: text("image"),
   createdAt: time("created_at").notNull().defaultNow(),
   updatedAt: time("updated_at").notNull().defaultNow(),
@@ -211,6 +212,7 @@ export const feedRun = pgTable(
     classifyAfterCollection: boolean("classify_after_collection").notNull().default(false),
     classificationMode: accountClassificationModeEnum("classification_mode"),
     targetCount: integer("target_count").notNull(),
+    classificationTargetCount: integer("classification_target_count"),
     collectedCount: integer("collected_count").notNull().default(0),
     scrollCount: integer("scroll_count").notNull().default(0),
     classificationClaimed: integer("classification_claimed").notNull().default(0),
@@ -230,6 +232,10 @@ export const feedRun = pgTable(
       "feed_run_counts_nonnegative",
       sql`${t.targetCount} > 0 AND ${t.collectedCount} >= 0 AND ${t.scrollCount} >= 0 AND ${t.classificationClaimed} >= 0 AND ${t.classificationProcessed} >= 0 AND ${t.classificationSucceeded} >= 0 AND ${t.classificationFailed} >= 0`,
     ),
+    check(
+      "feed_run_classification_target_range",
+      sql`${t.classificationTargetCount} IS NULL OR ${t.classificationTargetCount} BETWEEN 0 AND 25`,
+    ),
   ],
 );
 export const collectionAccountLock = pgTable(
@@ -245,6 +251,48 @@ export const collectionAccountLock = pgTable(
     leaseExpiresAt: time("lease_expires_at").notNull(),
     updatedAt: time("updated_at").notNull().defaultNow(),
   },
+);
+export const collectionSchedule = pgTable(
+  "collection_schedule",
+  {
+    xAccountId: text("x_account_id")
+      .primaryKey()
+      .references(() => xAccount.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => authUser.id, { onDelete: "cascade" }),
+    enabled: boolean("enabled").notNull().default(false),
+    cronExpression: text("cron_expression").notNull().default("*/30 * * * *"),
+    timeZone: text("time_zone").notNull().default("UTC"),
+    targetCount: integer("target_count").notNull().default(20),
+    classificationTargetCount: integer("classification_target_count")
+      .notNull()
+      .default(0),
+    nextRunAt: time("next_run_at"),
+    lastRunAt: time("last_run_at"),
+    lastEvaluatedAt: time("last_evaluated_at"),
+    updatedAt: time("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("collection_schedule_due_idx").on(t.enabled, t.nextRunAt),
+    index("collection_schedule_user_idx").on(t.userId),
+    check(
+      "collection_schedule_target_count_range",
+      sql`${t.targetCount} BETWEEN 1 AND 60`,
+    ),
+    check(
+      "collection_schedule_classification_count_range",
+      sql`${t.classificationTargetCount} BETWEEN 0 AND 25`,
+    ),
+    check(
+      "collection_schedule_cron_timezone_nonempty",
+      sql`length(trim(${t.cronExpression})) > 0 AND length(trim(${t.timeZone})) > 0`,
+    ),
+    check(
+      "collection_schedule_next_run_state",
+      sql`(${t.enabled} = false) OR ${t.nextRunAt} IS NOT NULL`,
+    ),
+  ],
 );
 export const feedObservation = pgTable(
   "feed_observation",
@@ -302,6 +350,12 @@ export const postClassificationAttempt = pgTable(
     postId: text("post_id")
       .notNull()
       .references(() => xPost.id, { onDelete: "cascade" }),
+    userId: text("user_id").references(() => authUser.id, {
+      onDelete: "set null",
+    }),
+    xAccountId: text("x_account_id").references(() => xAccount.id, {
+      onDelete: "set null",
+    }),
     attemptNumber: integer("attempt_number").notNull(),
     provider: text("provider").notNull(),
     classifier: text("classifier").notNull(),
@@ -325,6 +379,10 @@ export const postClassificationAttempt = pgTable(
     ),
     index("post_classification_attempt_status_started_idx").on(
       t.status,
+      t.startedAt,
+    ),
+    index("post_classification_attempt_user_started_idx").on(
+      t.userId,
       t.startedAt,
     ),
     check(

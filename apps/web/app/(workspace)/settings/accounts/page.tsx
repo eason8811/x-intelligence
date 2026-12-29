@@ -1,5 +1,6 @@
 import { ArrowLeft } from "lucide-react";
 import {
+  getCollectionScheduleForUser,
   getXAccountClassificationCounts,
   listXAccountsForUser,
 } from "@x-intelligence/db";
@@ -18,6 +19,7 @@ import {
 import { XAccountBinding } from "@/components/x-account-binding";
 import { XAccountClassifyControls } from "@/components/x-account-classify-controls";
 import { XAccountCollectButton } from "@/components/x-account-collect-button";
+import { XAccountScheduleControls } from "@/components/x-account-schedule-controls";
 
 export const dynamic = "force-dynamic";
 
@@ -33,8 +35,11 @@ export default async function XAccountsPage() {
         classificationCounts: account.status === "CONNECTED"
           ? await getXAccountClassificationCounts(database.db, account.id)
           : null,
+        schedule: account.status === "CONNECTED"
+          ? await getCollectionScheduleForUser(database.db, user.id, account.id)
+          : null,
       })))
-    : accounts.map((account) => ({ ...account, classificationCounts: null }));
+    : accounts.map((account) => ({ ...account, classificationCounts: null, schedule: null }));
 
   return (
     <section className="flex flex-col gap-7">
@@ -108,6 +113,10 @@ export default async function XAccountsPage() {
                 {account.status === "CONNECTED" ? (
                   <CardContent className="flex flex-col items-start gap-5">
                     <XAccountCollectButton accountId={account.id} />
+                    <XAccountScheduleControls
+                      accountId={account.id}
+                      initialSchedule={account.schedule}
+                    />
                     {account.classificationCounts ? (
                       <div className="flex w-full flex-col items-start gap-2 border-t pt-4">
                         <p className="text-sm text-muted-foreground">

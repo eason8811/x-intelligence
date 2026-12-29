@@ -8,6 +8,7 @@ import {
   gte,
   ilike,
   inArray,
+  isNull,
   isNotNull,
   lt,
   or,
@@ -86,6 +87,203 @@ export async function listXAccountIdsForUser(
     .from(schema.xAccount)
     .where(eq(schema.xAccount.userId, userId));
   return accounts.map(({ id }) => id);
+}
+
+export async function getCollectionScheduleForUser(
+  db: DatabaseClient,
+  userId: string,
+  xAccountId: string,
+) {
+  const [schedule] = await db
+    .select({
+      xAccountId: schema.collectionSchedule.xAccountId,
+      enabled: schema.collectionSchedule.enabled,
+      cronExpression: schema.collectionSchedule.cronExpression,
+      timeZone: schema.collectionSchedule.timeZone,
+      targetCount: schema.collectionSchedule.targetCount,
+      classificationTargetCount: schema.collectionSchedule.classificationTargetCount,
+      nextRunAt: schema.collectionSchedule.nextRunAt,
+      lastRunAt: schema.collectionSchedule.lastRunAt,
+    })
+    .from(schema.collectionSchedule)
+    .innerJoin(
+      schema.xAccount,
+      and(
+        eq(schema.xAccount.id, schema.collectionSchedule.xAccountId),
+        eq(schema.xAccount.userId, userId),
+      ),
+    )
+    .where(and(
+      eq(schema.collectionSchedule.userId, userId),
+      eq(schema.collectionSchedule.xAccountId, xAccountId),
+    ))
+    .limit(1);
+  return schedule ?? null;
+}
+
+export async function saveCollectionScheduleForUser(
+  db: DatabaseClient,
+  input: {
+    userId: string;
+    xAccountId: string;
+    enabled: boolean;
+    cronExpression: string;
+    timeZone: string;
+    targetCount: number;
+    classificationTargetCount: number;
+    nextRunAt: Date | null;
+  },
+) {
+  return db.transaction(async (tx) => {
+    const [account] = await tx
+      .select({ id: schema.xAccount.id })
+      .from(schema.xAccount)
+      .where(and(
+        eq(schema.xAccount.id, input.xAccountId),
+        eq(schema.xAccount.userId, input.userId),
+        eq(schema.xAccount.status, "CONNECTED"),
+      ))
+      .limit(1);
+    if (!account) return null;
+
+    const now = new Date();
+    const [schedule] = await tx
+      .insert(schema.collectionSchedule)
+      .values({
+        xAccountId: input.xAccountId,
+        userId: input.userId,
+        enabled: input.enabled,
+        cronExpression: input.cronExpression,
+        timeZone: input.timeZone,
+        targetCount: input.targetCount,
+        classificationTargetCount: input.classificationTargetCount,
+        nextRunAt: input.enabled ? input.nextRunAt : null,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: schema.collectionSchedule.xAccountId,
+        set: {
+          userId: input.userId,
+          enabled: input.enabled,
+          cronExpression: input.cronExpression,
+          timeZone: input.timeZone,
+          targetCount: input.targetCount,
+          classificationTargetCount: input.classificationTargetCount,
+          nextRunAt: input.enabled ? input.nextRunAt : null,
+          lastEvaluatedAt: null,
+          updatedAt: now,
+        },
+      })
+      .returning({
+        xAccountId: schema.collectionSchedule.xAccountId,
+        enabled: schema.collectionSchedule.enabled,
+        cronExpression: schema.collectionSchedule.cronExpression,
+        timeZone: schema.collectionSchedule.timeZone,
+        targetCount: schema.collectionSchedule.targetCount,
+        classificationTargetCount: schema.collectionSchedule.classificationTargetCount,
+        nextRunAt: schema.collectionSchedule.nextRunAt,
+        lastRunAt: schema.collectionSchedule.lastRunAt,
+      });
+    return schedule ?? null;
+  });
+}
+
+export async function listDueCollectionSchedules(
+  db: DatabaseClient,
+  limit = 50,
+) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+    throw new RangeError("schedule limit must be an integer from 1 to 200");
+  }
+  return db
+    .select({
+      userId: schema.collectionSchedule.userId,
+      xAccountId: schema.collectionSchedule.xAccountId,
+      cronExpression: schema.collectionSchedule.cronExpression,
+      timeZone: schema.collectionSchedule.timeZone,
+      targetCount: schema.collectionSchedule.targetCount,
+      classificationTargetCount: schema.collectionSchedule.classificationTargetCount,
+      nextRunAt: schema.collectionSchedule.nextRunAt,
+      lastEvaluatedAt: schema.collectionSchedule.lastEvaluatedAt,
+    })
+    .from(schema.collectionSchedule)
+    .innerJoin(
+      schema.xAccount,
+      and(
+        eq(schema.xAccount.id, schema.collectionSchedule.xAccountId),
+        eq(schema.xAccount.userId, schema.collectionSchedule.userId),
+        eq(schema.xAccount.status, "CONNECTED"),
+      ),
+    )
+    .where(and(
+      eq(schema.collectionSchedule.enabled, true),
+      sql`${schema.collectionSchedule.nextRunAt} <= now()`,
+    ))
+    .orderBy(
+      sql`${schema.collectionSchedule.lastEvaluatedAt} ASC NULLS FIRST`,
+      asc(schema.collectionSchedule.nextRunAt),
+    )
+    .limit(limit);
+}
+
+export async function deferDueCollectionSchedule(
+  db: DatabaseClient,
+  input: {
+    userId: string;
+    xAccountId: string;
+    expectedNextRunAt: Date;
+    cronExpression: string;
+    timeZone: string;
+    targetCount: number;
+    classificationTargetCount: number;
+    nextRunAt: Date;
+  },
+): Promise<boolean> {
+  if (input.nextRunAt.getTime() <= Date.now()) {
+    throw new RangeError("nextRunAt must be in the future");
+  }
+  const [schedule] = await db
+    .update(schema.collectionSchedule)
+    .set({
+      nextRunAt: input.nextRunAt,
+      lastEvaluatedAt: sql`now()`,
+      updatedAt: sql`now()`,
+    })
+    .where(and(
+      eq(schema.collectionSchedule.xAccountId, input.xAccountId),
+      eq(schema.collectionSchedule.userId, input.userId),
+      eq(schema.collectionSchedule.enabled, true),
+      eq(schema.collectionSchedule.nextRunAt, input.expectedNextRunAt),
+      eq(schema.collectionSchedule.cronExpression, input.cronExpression),
+      eq(schema.collectionSchedule.timeZone, input.timeZone),
+      eq(schema.collectionSchedule.targetCount, input.targetCount),
+      eq(schema.collectionSchedule.classificationTargetCount, input.classificationTargetCount),
+      sql`${schema.collectionSchedule.nextRunAt} <= now()`,
+    ))
+    .returning({ xAccountId: schema.collectionSchedule.xAccountId });
+  return Boolean(schedule);
+}
+
+export async function getUserClassificationUsage(
+  db: DatabaseClient,
+  userId: string,
+) {
+  const utcMonthStart = sql`(date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')`;
+  const [usage] = await db
+    .select({
+      classifiedPostCount: sql<number>`count(distinct ${schema.postClassificationAttempt.postId}) filter (where ${schema.postClassificationAttempt.status} = 'SUCCEEDED')`.mapWith(Number),
+      classificationRequestCount: sql<number>`count(*)`.mapWith(Number),
+      monthClassifiedPostCount: sql<number>`count(distinct ${schema.postClassificationAttempt.postId}) filter (where ${schema.postClassificationAttempt.status} = 'SUCCEEDED' and ${schema.postClassificationAttempt.completedAt} >= ${utcMonthStart})`.mapWith(Number),
+      monthClassificationRequestCount: sql<number>`count(*) filter (where ${schema.postClassificationAttempt.startedAt} >= ${utcMonthStart})`.mapWith(Number),
+    })
+    .from(schema.postClassificationAttempt)
+    .where(eq(schema.postClassificationAttempt.userId, userId));
+  return usage ?? {
+    classifiedPostCount: 0,
+    classificationRequestCount: 0,
+    monthClassifiedPostCount: 0,
+    monthClassificationRequestCount: 0,
+  };
 }
 
 export interface ConnectedXAccountSession {
@@ -427,15 +625,39 @@ export async function beginDurableCollectionRun(
     xAccountId: string;
     targetCount: number;
     classifyAfterCollection: boolean;
+    classificationTargetCount?: number | null;
     leaseDurationMs: number;
+    scheduled?: {
+      userId: string;
+      expectedNextRunAt: Date;
+      cronExpression: string;
+      timeZone: string;
+      targetCount: number;
+      classificationTargetCount: number;
+      nextRunAt: Date;
+    };
   },
 ): Promise<string | null> {
+  if (!Number.isInteger(input.targetCount) || input.targetCount < 1 || input.targetCount > 60) {
+    throw new RangeError("targetCount must be an integer from 1 to 60");
+  }
+  if (
+    input.classificationTargetCount !== undefined &&
+    input.classificationTargetCount !== null &&
+    (!Number.isInteger(input.classificationTargetCount) ||
+      input.classificationTargetCount < 0 ||
+      input.classificationTargetCount > 25)
+  ) {
+    throw new RangeError("classificationTargetCount must be an integer from 0 to 25");
+  }
   return beginDurableAccountRun(db, {
     xAccountId: input.xAccountId,
     targetCount: input.targetCount,
     leaseDurationMs: input.leaseDurationMs,
     kind: "COLLECTION",
     classifyAfterCollection: input.classifyAfterCollection,
+    classificationTargetCount: input.classificationTargetCount,
+    scheduled: input.scheduled,
   });
 }
 
@@ -465,8 +687,18 @@ async function beginDurableAccountRun(
     leaseDurationMs: number;
     kind: "COLLECTION" | "CLASSIFICATION";
     classifyAfterCollection?: boolean;
+    classificationTargetCount?: number | null;
     classificationMode?: "PENDING" | "FAILED";
     phase?: "COLLECTING" | "CLASSIFYING";
+    scheduled?: {
+      userId: string;
+      expectedNextRunAt: Date;
+      cronExpression: string;
+      timeZone: string;
+      targetCount: number;
+      classificationTargetCount: number;
+      nextRunAt: Date;
+    };
   },
 ): Promise<string | null> {
   if (!Number.isInteger(input.targetCount) || input.targetCount < 1) {
@@ -480,6 +712,43 @@ async function beginDurableAccountRun(
   const now = new Date();
   try {
     await db.transaction(async (tx) => {
+      if (input.scheduled) {
+        const [claimedSchedule] = await tx
+          .update(schema.collectionSchedule)
+          .set({
+            nextRunAt: input.scheduled.nextRunAt,
+            lastRunAt: sql`now()`,
+            lastEvaluatedAt: sql`now()`,
+            updatedAt: sql`now()`,
+          })
+          .where(and(
+            eq(schema.collectionSchedule.xAccountId, input.xAccountId),
+            eq(schema.collectionSchedule.userId, input.scheduled.userId),
+            eq(schema.collectionSchedule.enabled, true),
+            eq(schema.collectionSchedule.nextRunAt, input.scheduled.expectedNextRunAt),
+            eq(schema.collectionSchedule.cronExpression, input.scheduled.cronExpression),
+            eq(schema.collectionSchedule.timeZone, input.scheduled.timeZone),
+            eq(schema.collectionSchedule.targetCount, input.scheduled.targetCount),
+            eq(schema.collectionSchedule.classificationTargetCount, input.scheduled.classificationTargetCount),
+            sql`${schema.collectionSchedule.nextRunAt} <= ${now}`,
+          ))
+          .returning({ xAccountId: schema.collectionSchedule.xAccountId });
+        if (!claimedSchedule) throw new ScheduledCollectionSkippedError();
+
+        const [rateGate] = await tx
+          .update(schema.authUser)
+          .set({ lastScheduledCollectionStartedAt: sql`now()` })
+          .where(and(
+            eq(schema.authUser.id, input.scheduled.userId),
+            or(
+              isNull(schema.authUser.lastScheduledCollectionStartedAt),
+              sql`${schema.authUser.lastScheduledCollectionStartedAt} <= now() - interval '15 minutes'`,
+            ),
+          ))
+          .returning({ id: schema.authUser.id });
+        if (!rateGate) throw new ScheduledCollectionSkippedError();
+      }
+
       const expiredLocks = await tx
         .delete(schema.collectionAccountLock)
         .where(and(
@@ -514,6 +783,7 @@ async function beginDurableAccountRun(
         kind: input.kind,
         phase: input.phase ?? "COLLECTING",
         classifyAfterCollection: input.classifyAfterCollection ?? false,
+        classificationTargetCount: input.classificationTargetCount ?? null,
         classificationMode: input.classificationMode ?? null,
       });
 
@@ -532,8 +802,18 @@ async function beginDurableAccountRun(
     });
     return runId;
   } catch (error) {
-    if (error instanceof CollectionAlreadyRunningError) return null;
+    if (
+      error instanceof CollectionAlreadyRunningError ||
+      error instanceof ScheduledCollectionSkippedError
+    ) return null;
     throw error;
+  }
+}
+
+class ScheduledCollectionSkippedError extends Error {
+  constructor() {
+    super("SCHEDULED_COLLECTION_SKIPPED");
+    this.name = "ScheduledCollectionSkippedError";
   }
 }
 
@@ -1027,6 +1307,8 @@ export async function beginPostClassificationAttempt(
   db: DatabaseClient,
   input: {
     postId: string;
+    xAccountId: string;
+    userId?: string;
     attemptNumber: number;
     provider: string;
     classifier: string;
@@ -1052,7 +1334,7 @@ export async function beginPostClassificationAttempt(
 
     const [attempt] = await tx
       .insert(schema.postClassificationAttempt)
-      .values(input)
+      .values({ ...input, userId: input.userId ?? null })
       .returning({ id: schema.postClassificationAttempt.id });
     if (!attempt) throw new Error("CLASSIFICATION_ATTEMPT_CREATE_FAILED");
     return attempt.id;

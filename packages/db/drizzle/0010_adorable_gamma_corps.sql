@@ -1,0 +1,1 @@
+ALTER TABLE "collection_schedule" ADD COLUMN "last_evaluated_at" timestamp with time zone;

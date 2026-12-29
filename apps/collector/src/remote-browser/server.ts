@@ -458,6 +458,8 @@ async function runClassificationJob(job: ClassificationJob): Promise<void> {
         job.failed = progress.failed;
         job.failureReasons = progress.failureReasons;
       },
+      undefined,
+      job.userId,
     );
     job.claimed = result.claimed;
     job.processed = result.processed;
@@ -620,6 +622,7 @@ async function runCollectionJob(job: CollectionJob): Promise<void> {
           );
         },
         result.runId,
+        job.userId,
       );
       if (batch.claimed === 0) break;
     }

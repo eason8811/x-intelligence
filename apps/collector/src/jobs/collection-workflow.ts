@@ -38,9 +38,16 @@ export async function runCollectionWorkflow(
       failed: 0,
       failureReasons: [],
     };
+    const classificationTargetCount = input.classificationTargetCount ?? null;
 
-    while (true) {
-      const batch = await classifyAccountBatchStep(input);
+    while (
+      classificationTargetCount === null ||
+      progress.claimed < classificationTargetCount
+    ) {
+      const remaining = classificationTargetCount === null
+        ? 1
+        : classificationTargetCount - progress.claimed;
+      const batch = await classifyAccountBatchStep(input, Math.min(1, remaining));
       progress = mergeProgress(progress, batch);
       await saveClassificationProgressStep(input, progress);
       if (batch.claimed === 0) break;

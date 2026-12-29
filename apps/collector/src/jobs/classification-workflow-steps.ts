@@ -89,6 +89,9 @@ export async function classifyOnePostStep(
       input.accountId,
       1,
       input.mode,
+      undefined,
+      undefined,
+      input.userId,
     );
     return {
       claimed: result.claimed,
