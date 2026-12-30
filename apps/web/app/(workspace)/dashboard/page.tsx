@@ -253,13 +253,22 @@ export default async function DashboardPage() {
                     </p>
                   </div>
                   <div>
-                    <p className="text-sm text-muted-foreground">本月分类请求尝试</p>
+                    <p className="text-sm text-muted-foreground">本月分类请求尝试 / 上限</p>
                     <p className="text-2xl font-semibold tabular-nums">
                       {usage.monthClassificationRequestCount.toLocaleString("zh-CN")}
+                      {" / "}
+                      {usage.monthlyClassificationAttemptLimit === null
+                        ? "不限"
+                        : usage.monthlyClassificationAttemptLimit.toLocaleString("zh-CN")}
                     </p>
+                    {usage.remainingMonthlyClassificationAttempts !== null ? (
+                      <p className="text-xs text-muted-foreground">
+                        本月剩余 {usage.remainingMonthlyClassificationAttempts.toLocaleString("zh-CN")} 次
+                      </p>
+                    ) : null}
                   </div>
                   <p className="text-xs text-muted-foreground sm:col-span-4">
-                    请求尝试数用于后续用量核算；尚未配置收费规则。上线前未记录用户归属的历史分类不纳入这些数字。
+                    额度按 UTC 月份统计分类请求尝试，失败和重试也计入；未设置上限时不限量。上线前未记录用户归属的历史分类不纳入这些数字。
                   </p>
                 </CardContent>
               </Card>

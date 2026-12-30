@@ -1,0 +1,2 @@
+ALTER TABLE "app_user" ADD COLUMN "monthly_classification_attempt_limit" integer;--> statement-breakpoint
+ALTER TABLE "app_user" ADD CONSTRAINT "app_user_monthly_classification_attempt_limit_nonnegative" CHECK ("app_user"."monthly_classification_attempt_limit" IS NULL OR "app_user"."monthly_classification_attempt_limit" >= 0);

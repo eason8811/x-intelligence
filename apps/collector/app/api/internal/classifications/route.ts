@@ -3,6 +3,7 @@ import {
   beginDurableClassificationRun,
   createDatabase,
   finishDurableCollectionRun,
+  getUserClassificationUsage,
   listXAccountsForUser,
 } from "@x-intelligence/db";
 import { hasValidCollectorInternalToken } from "@/src/remote-browser/internal-auth";
@@ -57,6 +58,14 @@ export async function POST(request: Request): Promise<Response> {
     const account = (await listXAccountsForUser(connection.db, input.userId))
       .find((candidate) => candidate.id === input.accountId && candidate.status === "CONNECTED");
     if (!account) return Response.json({ code: "ACCOUNT_NOT_FOUND" }, { status: 404 });
+
+    const usage = await getUserClassificationUsage(connection.db, input.userId);
+    if (
+      usage.monthlyClassificationAttemptLimit !== null &&
+      usage.monthClassificationRequestCount >= usage.monthlyClassificationAttemptLimit
+    ) {
+      return Response.json({ code: "MONTHLY_CLASSIFICATION_LIMIT_REACHED" }, { status: 429 });
+    }
 
     const runId = await beginDurableClassificationRun(connection.db, {
       xAccountId: input.accountId,

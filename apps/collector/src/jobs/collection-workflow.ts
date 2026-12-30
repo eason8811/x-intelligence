@@ -37,6 +37,7 @@ export async function runCollectionWorkflow(
       succeeded: 0,
       failed: 0,
       failureReasons: [],
+      monthlyLimitReached: null,
     };
     const classificationTargetCount = input.classificationTargetCount ?? null;
 
@@ -50,11 +51,14 @@ export async function runCollectionWorkflow(
       const batch = await classifyAccountBatchStep(input, Math.min(1, remaining));
       progress = mergeProgress(progress, batch);
       await saveClassificationProgressStep(input, progress);
-      if (batch.claimed === 0) break;
+      if (batch.monthlyLimitReached || batch.claimed === 0) break;
     }
 
     await finishCollectionStep(input, {
-      status: progress.failed > 0 ? "PARTIAL" : "SUCCESS",
+      status: progress.failed > 0 || progress.monthlyLimitReached ? "PARTIAL" : "SUCCESS",
+      classificationErrorCode: progress.monthlyLimitReached
+        ? "MONTHLY_CLASSIFICATION_LIMIT_REACHED"
+        : undefined,
     });
   } catch (error) {
     await finishCollectionStep(input, classifying
@@ -82,6 +86,7 @@ function mergeProgress(
     processed: previous.processed + next.processed,
     succeeded: previous.succeeded + next.succeeded,
     failed: previous.failed + next.failed,
+    monthlyLimitReached: next.monthlyLimitReached ?? previous.monthlyLimitReached,
     failureReasons: [...failureCounts.entries()]
       .map(([code, count]) => ({ code, count }))
       .sort((left, right) => left.code.localeCompare(right.code)),

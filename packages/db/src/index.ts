@@ -315,7 +315,8 @@ export async function getUserClassificationUsage(
   userId: string,
 ) {
   const utcMonthStart = sql`(date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')`;
-  const [usage] = await db
+  const [[usage], [user]] = await Promise.all([
+    db
     .select({
       classifiedPostCount: sql<number>`count(distinct ${schema.postClassificationAttempt.postId}) filter (where ${schema.postClassificationAttempt.status} = 'SUCCEEDED')`.mapWith(Number),
       classificationRequestCount: sql<number>`count(*)`.mapWith(Number),
@@ -323,12 +324,25 @@ export async function getUserClassificationUsage(
       monthClassificationRequestCount: sql<number>`count(*) filter (where ${schema.postClassificationAttempt.startedAt} >= ${utcMonthStart})`.mapWith(Number),
     })
     .from(schema.postClassificationAttempt)
-    .where(eq(schema.postClassificationAttempt.userId, userId));
-  return usage ?? {
-    classifiedPostCount: 0,
-    classificationRequestCount: 0,
-    monthClassifiedPostCount: 0,
-    monthClassificationRequestCount: 0,
+    .where(eq(schema.postClassificationAttempt.userId, userId)),
+    db
+      .select({
+        monthlyClassificationAttemptLimit: schema.authUser.monthlyClassificationAttemptLimit,
+      })
+      .from(schema.authUser)
+      .where(eq(schema.authUser.id, userId))
+      .limit(1),
+  ]);
+  const monthlyClassificationAttemptLimit = user?.monthlyClassificationAttemptLimit ?? null;
+  return {
+    classifiedPostCount: usage?.classifiedPostCount ?? 0,
+    classificationRequestCount: usage?.classificationRequestCount ?? 0,
+    monthClassifiedPostCount: usage?.monthClassifiedPostCount ?? 0,
+    monthClassificationRequestCount: usage?.monthClassificationRequestCount ?? 0,
+    monthlyClassificationAttemptLimit,
+    remainingMonthlyClassificationAttempts: monthlyClassificationAttemptLimit === null
+      ? null
+      : Math.max(0, monthlyClassificationAttemptLimit - (usage?.monthClassificationRequestCount ?? 0)),
   };
 }
 
@@ -1301,13 +1315,6 @@ export async function claimAccountClassifications(
       .set({
         status: "PROCESSING",
         retryCount: sql`${schema.postClassification.retryCount} + 1`,
-        topic: null,
-        tags: [],
-        relevanceScore: null,
-        classifier: null,
-        classifierVersion: null,
-        errorMessage: null,
-        classifiedAt: null,
         updatedAt: new Date(),
       })
       .where(
@@ -1349,6 +1356,43 @@ export async function claimAccountClassifications(
   });
 }
 
+export async function releaseUnstartedClassificationClaims(
+  db: DatabaseClient,
+  input: {
+    claims: Array<{ postId: string; attemptNumber: number }>;
+    mode: AccountClassificationMode;
+  },
+): Promise<void> {
+  if (input.claims.length === 0) return;
+  const eligibleStatus = input.mode === "failed" ? "FAILED" : "PENDING";
+  await db.transaction(async (tx) => {
+    for (const claim of input.claims) {
+      await tx
+        .update(schema.postClassification)
+        .set({
+          status: eligibleStatus,
+          retryCount: sql`${schema.postClassification.retryCount} - 1`,
+          updatedAt: new Date(),
+        })
+        .where(and(
+          eq(schema.postClassification.postId, claim.postId),
+          eq(schema.postClassification.status, "PROCESSING"),
+          eq(schema.postClassification.retryCount, claim.attemptNumber),
+          sql`NOT EXISTS (
+            SELECT 1
+            FROM ${schema.postClassificationAttempt}
+            WHERE ${schema.postClassificationAttempt.postId} = ${schema.postClassification.postId}
+              AND ${schema.postClassificationAttempt.attemptNumber} = ${claim.attemptNumber}
+          )`,
+        ));
+    }
+  });
+}
+
+export type PostClassificationAttemptStartResult =
+  | { kind: "STARTED"; attemptId: string }
+  | { kind: "MONTHLY_LIMIT_REACHED"; limit: number; used: number };
+
 export async function beginPostClassificationAttempt(
   db: DatabaseClient,
   input: {
@@ -1356,13 +1400,27 @@ export async function beginPostClassificationAttempt(
     xAccountId: string;
     userId?: string;
     attemptNumber: number;
+    eligibleStatus: AccountClassificationMode;
     provider: string;
     classifier: string;
     modelRequested: string;
     requestSnapshot: Record<string, unknown>;
   },
-): Promise<string> {
+): Promise<PostClassificationAttemptStartResult> {
   return db.transaction(async (tx) => {
+    let monthlyLimit: number | null = null;
+    if (input.userId) {
+      const [user] = await tx
+        .select({
+          monthlyClassificationAttemptLimit: schema.authUser.monthlyClassificationAttemptLimit,
+        })
+        .from(schema.authUser)
+        .where(eq(schema.authUser.id, input.userId))
+        .for("update");
+      if (!user) throw new Error("CLASSIFICATION_USER_NOT_FOUND");
+      monthlyLimit = user.monthlyClassificationAttemptLimit;
+    }
+
     const [classification] = await tx
       .select({
         status: schema.postClassification.status,
@@ -1378,12 +1436,69 @@ export async function beginPostClassificationAttempt(
       throw new Error("CLASSIFICATION_STATE_CONFLICT");
     }
 
+    if (input.userId && monthlyLimit !== null) {
+      const utcMonthStart = sql`(date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')`;
+      const [usage] = await tx
+        .select({
+          used: sql<number>`count(*)`.mapWith(Number),
+        })
+        .from(schema.postClassificationAttempt)
+        .where(sql`${schema.postClassificationAttempt.userId} = ${input.userId}
+          AND ${schema.postClassificationAttempt.startedAt} >= ${utcMonthStart}`);
+      const used = usage?.used ?? 0;
+      if (used >= monthlyLimit) {
+        const [released] = await tx
+          .update(schema.postClassification)
+          .set({
+            status: input.eligibleStatus === "failed" ? "FAILED" : "PENDING",
+            retryCount: sql`${schema.postClassification.retryCount} - 1`,
+            updatedAt: new Date(),
+          })
+          .where(and(
+            eq(schema.postClassification.postId, input.postId),
+            eq(schema.postClassification.status, "PROCESSING"),
+            eq(schema.postClassification.retryCount, input.attemptNumber),
+          ))
+          .returning({ postId: schema.postClassification.postId });
+        if (!released) throw new Error("CLASSIFICATION_STATE_CONFLICT");
+        return { kind: "MONTHLY_LIMIT_REACHED", limit: monthlyLimit, used };
+      }
+    }
+
     const [attempt] = await tx
       .insert(schema.postClassificationAttempt)
-      .values({ ...input, userId: input.userId ?? null })
+      .values({
+        postId: input.postId,
+        xAccountId: input.xAccountId,
+        userId: input.userId ?? null,
+        attemptNumber: input.attemptNumber,
+        provider: input.provider,
+        classifier: input.classifier,
+        modelRequested: input.modelRequested,
+        requestSnapshot: input.requestSnapshot,
+      })
       .returning({ id: schema.postClassificationAttempt.id });
     if (!attempt) throw new Error("CLASSIFICATION_ATTEMPT_CREATE_FAILED");
-    return attempt.id;
+    const [updated] = await tx
+      .update(schema.postClassification)
+      .set({
+        topic: null,
+        tags: [],
+        relevanceScore: null,
+        classifier: null,
+        classifierVersion: null,
+        errorMessage: null,
+        classifiedAt: null,
+        updatedAt: new Date(),
+      })
+      .where(and(
+        eq(schema.postClassification.postId, input.postId),
+        eq(schema.postClassification.status, "PROCESSING"),
+        eq(schema.postClassification.retryCount, input.attemptNumber),
+      ))
+      .returning({ postId: schema.postClassification.postId });
+    if (!updated) throw new Error("CLASSIFICATION_STATE_CONFLICT");
+    return { kind: "STARTED", attemptId: attempt.id };
   });
 }
 

@@ -85,10 +85,16 @@ export const authUser = pgTable("app_user", {
   email: text("email").notNull().unique(),
   emailVerified: boolean("email_verified").notNull().default(false),
   lastScheduledCollectionStartedAt: time("last_scheduled_collection_started_at"),
+  monthlyClassificationAttemptLimit: integer("monthly_classification_attempt_limit"),
   image: text("image"),
   createdAt: time("created_at").notNull().defaultNow(),
   updatedAt: time("updated_at").notNull().defaultNow(),
-});
+}, (t) => [
+  check(
+    "app_user_monthly_classification_attempt_limit_nonnegative",
+    sql`${t.monthlyClassificationAttemptLimit} IS NULL OR ${t.monthlyClassificationAttemptLimit} >= 0`,
+  ),
+]);
 export const authSession = pgTable(
   "app_session",
   {

@@ -2107,3 +2107,15 @@ Collector 配置了 Vercel Schedules 静态 dispatcher，每 15 分钟读取 Neo
 `post_classification_attempt` 新增 `user_id`、`x_account_id`，新分类请求记录归属；Dashboard 显示累计/本月成功分类帖数与分类请求尝试数，月份按 UTC。历史 attempt 没有用户归属，不进行猜测回填；请求尝试数用于未来用量核算，但当前没有收费规则。增量 migrations 为 `packages/db/drizzle/0009_wise_silver_surfer.sql` 和 `packages/db/drizzle/0010_adorable_gamma_corps.sql`；后者增加 dispatcher 公平轮转所需的计划最近评估时间。
 
 上一阶段 DB、Collector、Web 类型检查与 lint、Drizzle migration 一致性检查，以及 Collector/Web production build 均通过；当时未运行测试、未连接生产 Neon、未实际发邮件或部署。冷却逻辑提交的 DB/Web 类型检查、lint、Drizzle migration 一致性检查和 Web production build 均通过；本次 schema 修复的 DB/Web 类型检查、lint、Drizzle migration 一致性检查和 Web production build 也通过。未运行测试、未连接生产 Neon、未发邮件、未执行 migration 或部署。上线前需在 Neon 应用本次新增的 migration 0013（用户此前已报告应用 0011、0012），再部署 Web；部署后验证 schema mismatch 消失、验证码冷却和持久 IP/路由限流。其余计划保存与暂停、15 分钟用户级门槛、目标数裁剪、最多 25 条分类和新用量记录的用户归属也需继续做部署验收。
+
+## 月度分类额度与超限拦截（2026-12-30）
+
+用户已报告邮箱验证、验证码冷却/限流、自动采集计划、暂停行为、计划采集数量、自动分类数量和用量归属的生产验收通过。调度仍受 Vercel 执行 jitter 影响，不承诺精确到分钟启动。
+
+新增 `app_user.monthly_classification_attempt_limit` 作为每位工具用户的月度分类请求上限：`NULL` 表示不限量（默认），`0` 表示禁止新的分类请求，正整数为 UTC 月度上限。额度单位是即将发送给 Jev 的分类请求 attempt；每次重试另计一次，失败请求也计入，避免失败/重试绕开外部调用成本上限。该指标用于成本保护，不是最终价格或扣款规则。
+
+额度检查在 `post_classification_attempt` 写入前执行；同一用户的额度读取、统计与 attempt 创建在事务中持有 `app_user` 行锁，覆盖同一用户的多个 X 账号并发任务。达到额度后不新增 attempt；当前未启动的帖子恢复为原本的待分类或失败状态，任务以 `PARTIAL` 和 `MONTHLY_CLASSIFICATION_LIMIT_REACHED` 结束。手动分类在额度已满时直接返回 HTTP 429；采集并分类仍可完成采集，再停止分类。
+
+Dashboard 展示本月 attempt 用量、上限和剩余量。当前额度由服务端数据库字段配置，尚无用户自助或管理 UI；`NULL` 默认值保证现有账号继续不限量。增量 migration 为 `packages/db/drizzle/0014_huge_cassandra_nova.sql`。执行 0014 前不得部署依赖该字段的 Web/Collector 版本。
+
+本地已通过 DB、Collector、Web 类型检查与 lint、Drizzle migration 一致性检查，以及 Collector/Web production build 和 `git diff --check`。未运行测试、未连接生产 Neon、未执行 migration 或部署。下一步在 Neon 应用 migration 0014，再部署 Web 与 Collector；随后用测试账号设置较小额度验证 HTTP 429、部分批次停止、未启动帖子状态恢复，以及额度恢复为 `NULL` 后正常继续。

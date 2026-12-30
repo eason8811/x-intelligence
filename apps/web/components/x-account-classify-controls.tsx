@@ -27,6 +27,7 @@ const errorMessages: Record<string, string> = {
   ACCOUNT_NOT_FOUND: "找不到这个已连接账号。",
   CLASSIFICATION_ALREADY_RUNNING: "该账号已有采集或分类任务正在运行。",
   CLASSIFICATION_JOB_FAILED: "分类任务未能完成，请稍后重试。",
+  MONTHLY_CLASSIFICATION_LIMIT_REACHED: "本月分类请求额度已用完；待处理帖子会保留，下个 UTC 月份可继续分类。",
   CLASSIFICATION_JOB_NOT_FOUND: "找不到分类任务，请刷新页面查看最新状态。",
   CLASSIFICATION_SERVICE_UNAVAILABLE: "分类服务暂时不可用，请稍后重试。",
   CLASSIFIER_CONFIGURATION_INVALID: "Jev 模型配置无效，请检查 Collector 配置。",
@@ -87,7 +88,7 @@ export function XAccountClassifyControls({
       }
       setStatus(result.status);
       if (result.status === "SUCCESS" || result.status === "PARTIAL") {
-        setError(null);
+        setError(result.errorCode ? errorMessages[result.errorCode] ?? null : null);
         setJobId(null);
         router.refresh();
         return false;

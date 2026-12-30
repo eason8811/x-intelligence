@@ -38,6 +38,7 @@ const collectionErrorMessages: Record<string, string> = {
   SERVER_CONFIGURATION_MISSING: "Collector 缺少数据库或会话加密配置。",
   DATABASE_CONFIG_MISSING: "Collector 尚未配置数据库连接。",
   JEV_API_KEY_MISSING: "Collector 尚未配置 Jev API Key，本次未启动采集。",
+  MONTHLY_CLASSIFICATION_LIMIT_REACHED: "本月分类请求额度已用完；帖子已采集并保留待分类，下个 UTC 月份可继续分类。",
   CLASSIFIER_CONFIGURATION_INVALID: "Jev 模型配置无效，请检查 Collector 配置。",
   CLASSIFICATION_JOB_FAILED: "采集已完成，但分类任务未能完成。可使用下方分类操作继续处理。",
   COLLECTOR_WORKFLOW_UNSUPPORTED: "Collector 尚未确认组合采集分类流程。请重启 Collector 服务；本次可能只完成了采集。",

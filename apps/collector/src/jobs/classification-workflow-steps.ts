@@ -29,6 +29,7 @@ export interface DurableClassificationProgress {
   succeeded: number;
   failed: number;
   failureReasons: Array<{ code: string; count: number }>;
+  monthlyLimitReached: { limit: number; used: number } | null;
 }
 
 async function withDatabase<T>(work: (db: DatabaseClient) => Promise<T>): Promise<T> {
@@ -99,6 +100,7 @@ export async function classifyOnePostStep(
       succeeded: result.classified,
       failed: result.failed,
       failureReasons: result.failureReasons,
+      monthlyLimitReached: result.monthlyLimitReached,
     };
   });
 }
@@ -124,6 +126,7 @@ export async function finishClassificationRunStep(
   result: {
     status: "SUCCESS" | "PARTIAL" | "FAILED";
     errorCode?: string | null;
+    classificationErrorCode?: string | null;
   },
 ): Promise<void> {
   "use step";
@@ -131,5 +134,6 @@ export async function finishClassificationRunStep(
     runId: input.runId,
     status: result.status,
     errorCode: result.errorCode,
+    classificationErrorCode: result.classificationErrorCode,
   }));
 }

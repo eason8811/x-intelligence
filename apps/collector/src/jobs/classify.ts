@@ -3,6 +3,7 @@ import {
   claimAccountClassifications,
   completePostClassificationAttempt,
   failPostClassificationAttempt,
+  releaseUnstartedClassificationClaims,
   type DatabaseClient,
 } from "@x-intelligence/db";
 import {
@@ -17,6 +18,7 @@ export interface ClassificationBatchResult {
   classified: number;
   failed: number;
   failureReasons: Array<{ code: string; count: number }>;
+  monthlyLimitReached: { limit: number; used: number } | null;
 }
 
 export async function classifyAccountBatch(
@@ -30,15 +32,18 @@ export async function classifyAccountBatch(
   userId?: string,
 ): Promise<ClassificationBatchResult> {
   const posts = await claimAccountClassifications(db, xAccountId, limit, mode, feedRunId);
+  let claimed = 0;
   let processed = 0;
   let classified = 0;
   let failed = 0;
+  let monthlyLimitReached: { limit: number; used: number } | null = null;
   const failureCounts = new Map<string, number>();
   const progress = (): ClassificationBatchResult => ({
-    claimed: posts.length,
+    claimed,
     processed,
     classified,
     failed,
+    monthlyLimitReached,
     failureReasons: [...failureCounts.entries()]
       .map(([code, count]) => ({ code, count }))
       .sort((left, right) => left.code.localeCompare(right.code)),
@@ -46,25 +51,53 @@ export async function classifyAccountBatch(
 
   onProgress?.(progress());
 
-  for (const { post, attemptNumber } of posts) {
-    const request = classifier.prepareRequest(post);
-    const attemptId = await beginPostClassificationAttempt(db, {
-      postId: post.id,
-      xAccountId,
-      userId,
-      attemptNumber,
-      provider: request.provider,
-      classifier: request.classifier,
-      modelRequested: request.model,
-      requestSnapshot: {
-        endpoint: request.endpoint,
-        method: request.method,
-        timeoutMs: request.timeoutMs,
-        headers: request.headers,
-        body: request.body,
-      },
-    });
+  for (const [index, { post, attemptNumber }] of posts.entries()) {
+    let request: ReturnType<typeof classifier.prepareRequest>;
+    let attempt: Awaited<ReturnType<typeof beginPostClassificationAttempt>>;
+    try {
+      request = classifier.prepareRequest(post);
+      attempt = await beginPostClassificationAttempt(db, {
+        postId: post.id,
+        xAccountId,
+        userId,
+        attemptNumber,
+        eligibleStatus: mode,
+        provider: request.provider,
+        classifier: request.classifier,
+        modelRequested: request.model,
+        requestSnapshot: {
+          endpoint: request.endpoint,
+          method: request.method,
+          timeoutMs: request.timeoutMs,
+          headers: request.headers,
+          body: request.body,
+        },
+      });
+    } catch (error) {
+      await releaseUnstartedClassificationClaims(db, {
+        claims: posts.slice(index).map(({ post: unstartedPost, attemptNumber: unstartedAttemptNumber }) => ({
+          postId: unstartedPost.id,
+          attemptNumber: unstartedAttemptNumber,
+        })),
+        mode,
+      });
+      throw error;
+    }
+    if (attempt.kind === "MONTHLY_LIMIT_REACHED") {
+      monthlyLimitReached = { limit: attempt.limit, used: attempt.used };
+      await releaseUnstartedClassificationClaims(db, {
+        claims: posts.slice(index + 1).map(({ post: unstartedPost, attemptNumber: unstartedAttemptNumber }) => ({
+          postId: unstartedPost.id,
+          attemptNumber: unstartedAttemptNumber,
+        })),
+        mode,
+      });
+      onProgress?.(progress());
+      break;
+    }
+    claimed++;
 
+    const attemptId = attempt.attemptId;
     let responseSnapshot: unknown | null = null;
     let result: PostClassification;
     try {

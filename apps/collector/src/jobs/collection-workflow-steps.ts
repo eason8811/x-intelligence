@@ -49,6 +49,7 @@ export interface DurableClassificationProgress {
   succeeded: number;
   failed: number;
   failureReasons: Array<{ code: string; count: number }>;
+  monthlyLimitReached: { limit: number; used: number } | null;
 }
 
 async function withDatabase<T>(work: (db: DatabaseClient) => Promise<T>): Promise<T> {
@@ -185,6 +186,7 @@ export async function classifyAccountBatchStep(
       succeeded: result.classified,
       failed: result.failed,
       failureReasons: result.failureReasons,
+      monthlyLimitReached: result.monthlyLimitReached,
     };
   });
 }
