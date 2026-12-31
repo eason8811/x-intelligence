@@ -31,6 +31,7 @@ interface BindingStartResponse {
 interface RemoteViewerGrant {
   origin: string;
   token: string;
+  expiresAt: number;
 }
 
 interface BindingActionResponse {
@@ -64,6 +65,24 @@ const errorMessages: Record<string, string> = {
   VIEWER_FULLSCREEN_UNAVAILABLE: "当前浏览器不支持全屏显示。",
   CANCELLED: "已取消绑定。",
 };
+
+const viewerVisiblePhases: readonly BindingPhase[] = [
+  "STARTING", "READY", "CHECKING", "CHECKED", "CONFIRMING", "CANCELLING",
+];
+
+function viewerStatusLabel(status: string): string {
+  if (status.startsWith("Live")) return "远程画面已连接，可以操作登录浏览器。";
+  if (status.startsWith("Connecting")) return "正在连接远程桌面…";
+  if (status.startsWith("Waiting for frame")) return "连接已建立，正在等待画面数据…";
+  if (status.startsWith("Paused while hidden")) return "远程画面已暂停，返回页面后会继续连接。";
+  if (status.startsWith("Viewer link expired")) return "远程画面授权已过期，请重新启动绑定。";
+  if (status.startsWith("Access token")) return "远程画面授权无效，请重新启动绑定。";
+  if (status.startsWith("First frame timed out")) return "尚未收到远程画面，正在重试连接。";
+  if (status.startsWith("Connection error")) return "远程画面连接中断，正在重试。";
+  if (status.startsWith("WebCodecs unavailable")) return "当前浏览器不支持远程视频解码，请使用 Chrome、Edge 或 Safari。";
+  if (status.includes("retrying in")) return "远程画面连接失败，正在重试。";
+  return `远程画面状态：${status}`;
+}
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -104,7 +123,9 @@ export function XAccountBinding() {
   const [username, setUsername] = useState<string | null>(null);
   const [code, setCode] = useState<string | null>(null);
   const [accountConnected, setAccountConnected] = useState(false);
+  const [viewerStatus, setViewerStatus] = useState<string | null>(null);
   const viewerContainerRef = useRef<HTMLDivElement>(null);
+  const viewerFrameRef = useRef<HTMLIFrameElement>(null);
 
   useEffect(() => {
     const syncFullscreen = () => {
@@ -152,6 +173,7 @@ export function XAccountBinding() {
     setPhase("STARTING");
     setBindingId(null);
     setViewerGrant(null);
+    setViewerStatus(null);
     setUsername(null);
     setCode(null);
     setAccountConnected(false);
@@ -181,8 +203,16 @@ export function XAccountBinding() {
         throw new Error(responseCode(payload));
       }
       const result = payload as unknown as BindingStartResponse;
+      const expiresAt = Date.parse(result.viewerGrantExpiresAt);
+      if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+        throw new Error("BINDING_EXPIRED");
+      }
       setBindingId(result.bindingId);
-      setViewerGrant({ origin: result.viewerOrigin, token: result.viewerGrantToken });
+      setViewerGrant({
+        origin: result.viewerOrigin,
+        token: result.viewerGrantToken,
+        expiresAt,
+      });
     } catch (error) {
       setCode(error instanceof Error ? error.message : "BINDING_SERVICE_UNAVAILABLE");
       setPhase("error");
@@ -247,9 +277,7 @@ export function XAccountBinding() {
   }, [bindingId, router]);
 
   const busy = ["STARTING", "CHECKING", "CONFIRMING", "CANCELLING"].includes(phase);
-  const canShowViewer = viewerGrant && [
-    "STARTING", "READY", "CHECKING", "CHECKED", "CONFIRMING", "CANCELLING",
-  ].includes(phase);
+  const canShowViewer = Boolean(viewerGrant && viewerVisiblePhases.includes(phase));
   const viewerHref = viewerGrant
     ? `/api/x-accounts/bindings/viewer?origin=${encodeURIComponent(viewerGrant.origin)}#${new URLSearchParams({
       token: viewerGrant.token,
@@ -257,6 +285,42 @@ export function XAccountBinding() {
     }).toString()}`
     : null;
   const message = code ? (errorMessages[code] ?? "绑定过程未完成，请检查远程浏览器状态后重试。") : null;
+
+  useEffect(() => {
+    if (!viewerGrant) return;
+    const timeout = window.setTimeout(() => {
+      setViewerGrant(null);
+      setViewerStatus(null);
+      setCode("BINDING_EXPIRED");
+      setPhase("error");
+    }, Math.max(0, viewerGrant.expiresAt - Date.now()));
+    return () => window.clearTimeout(timeout);
+  }, [viewerGrant]);
+
+  useEffect(() => {
+    if (!canShowViewer) return;
+    const readStatus = () => {
+      try {
+        const frameDocument = viewerFrameRef.current?.contentDocument;
+        const status = frameDocument?.querySelector("#status")?.textContent?.trim();
+        if (status) {
+          const label = viewerStatusLabel(status);
+          setViewerStatus((current) => current === label ? current : label);
+        } else if (frameDocument?.readyState === "complete" && frameDocument.body?.childElementCount) {
+          setViewerStatus((current) => current === "远程 Viewer 页面加载失败，请重新启动绑定。"
+            ? current
+            : "远程 Viewer 页面加载失败，请重新启动绑定。");
+        }
+      } catch {
+        setViewerStatus((current) => current === "无法读取远程画面状态，请重新启动绑定。"
+          ? current
+          : "无法读取远程画面状态，请重新启动绑定。");
+      }
+    };
+    readStatus();
+    const interval = window.setInterval(readStatus, 750);
+    return () => window.clearInterval(interval);
+  }, [canShowViewer]);
 
   const toggleViewerFullscreen = useCallback(async () => {
     const container = viewerContainerRef.current;
@@ -327,12 +391,20 @@ export function XAccountBinding() {
                   : "relative aspect-video w-full overflow-hidden rounded-lg border bg-black"}
               >
                 <iframe
+                  ref={viewerFrameRef}
                   title="远程 X 登录浏览器"
                   src={viewerHref}
                   className="absolute inset-0 h-full w-full border-0"
                   referrerPolicy="no-referrer"
                   allow="autoplay"
                 />
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="pointer-events-none absolute bottom-3 left-3 z-10 max-w-[32rem] rounded-md bg-black/75 px-3 py-2 text-xs text-white"
+                >
+                  {viewerStatus ?? "正在加载远程画面…"}
+                </div>
                 <Button
                   type="button"
                   variant="secondary"
