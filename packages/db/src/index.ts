@@ -140,8 +140,29 @@ export async function getCollectionScheduleForUser(
   userId: string,
   xAccountId: string,
 ) {
-  const [schedule] = await db
+  const schedules = await listCollectionSchedulesForUser(db, userId, xAccountId);
+  return schedules?.[0] ?? null;
+}
+
+export async function listCollectionSchedulesForUser(
+  db: DatabaseClient,
+  userId: string,
+  xAccountId: string,
+) {
+  const [account] = await db
+    .select({ id: schema.xAccount.id })
+    .from(schema.xAccount)
+    .where(and(
+      eq(schema.xAccount.id, xAccountId),
+      eq(schema.xAccount.userId, userId),
+      eq(schema.xAccount.status, "CONNECTED"),
+    ))
+    .limit(1);
+  if (!account) return null;
+
+  return db
     .select({
+      id: schema.collectionSchedule.id,
       xAccountId: schema.collectionSchedule.xAccountId,
       enabled: schema.collectionSchedule.enabled,
       cronExpression: schema.collectionSchedule.cronExpression,
@@ -152,24 +173,29 @@ export async function getCollectionScheduleForUser(
       lastRunAt: schema.collectionSchedule.lastRunAt,
     })
     .from(schema.collectionSchedule)
-    .innerJoin(
-      schema.xAccount,
-      and(
-        eq(schema.xAccount.id, schema.collectionSchedule.xAccountId),
-        eq(schema.xAccount.userId, userId),
-      ),
-    )
     .where(and(
       eq(schema.collectionSchedule.userId, userId),
       eq(schema.collectionSchedule.xAccountId, xAccountId),
     ))
-    .limit(1);
-  return schedule ?? null;
+    .orderBy(asc(schema.collectionSchedule.updatedAt), asc(schema.collectionSchedule.id));
 }
+
+export interface CollectionScheduleQuotaPlan {
+  enabled: boolean;
+  cronExpression: string;
+  timeZone: string;
+  targetCount: number;
+  classificationTargetCount: number;
+}
+
+export type CollectionScheduleQuotaValidator = (
+  plans: readonly CollectionScheduleQuotaPlan[],
+) => void;
 
 export async function saveCollectionScheduleForUser(
   db: DatabaseClient,
   input: {
+    scheduleId?: string;
     userId: string;
     xAccountId: string;
     enabled: boolean;
@@ -179,6 +205,7 @@ export async function saveCollectionScheduleForUser(
     classificationTargetCount: number;
     nextRunAt: Date | null;
   },
+  validateQuota?: CollectionScheduleQuotaValidator,
 ) {
   return db.transaction(async (tx) => {
     const [account] = await tx
@@ -189,48 +216,109 @@ export async function saveCollectionScheduleForUser(
         eq(schema.xAccount.userId, input.userId),
         eq(schema.xAccount.status, "CONNECTED"),
       ))
+      .for("update")
       .limit(1);
     if (!account) return null;
 
-    const now = new Date();
-    const [schedule] = await tx
-      .insert(schema.collectionSchedule)
-      .values({
-        xAccountId: input.xAccountId,
-        userId: input.userId,
-        enabled: input.enabled,
-        cronExpression: input.cronExpression,
-        timeZone: input.timeZone,
-        targetCount: input.targetCount,
-        classificationTargetCount: input.classificationTargetCount,
-        nextRunAt: input.enabled ? input.nextRunAt : null,
-        updatedAt: now,
-      })
-      .onConflictDoUpdate({
-        target: schema.collectionSchedule.xAccountId,
-        set: {
-          userId: input.userId,
-          enabled: input.enabled,
-          cronExpression: input.cronExpression,
-          timeZone: input.timeZone,
-          targetCount: input.targetCount,
-          classificationTargetCount: input.classificationTargetCount,
-          nextRunAt: input.enabled ? input.nextRunAt : null,
-          lastEvaluatedAt: null,
-          updatedAt: now,
-        },
-      })
-      .returning({
-        xAccountId: schema.collectionSchedule.xAccountId,
+    const existingSchedules = await tx
+      .select({
+        id: schema.collectionSchedule.id,
         enabled: schema.collectionSchedule.enabled,
         cronExpression: schema.collectionSchedule.cronExpression,
         timeZone: schema.collectionSchedule.timeZone,
         targetCount: schema.collectionSchedule.targetCount,
         classificationTargetCount: schema.collectionSchedule.classificationTargetCount,
-        nextRunAt: schema.collectionSchedule.nextRunAt,
-        lastRunAt: schema.collectionSchedule.lastRunAt,
-      });
+      })
+      .from(schema.collectionSchedule)
+      .where(and(
+        eq(schema.collectionSchedule.userId, input.userId),
+        eq(schema.collectionSchedule.xAccountId, input.xAccountId),
+      ));
+    const existing = input.scheduleId
+      ? existingSchedules.find((schedule) => schedule.id === input.scheduleId)
+      : undefined;
+    if (input.scheduleId && !existing) return null;
+
+    const candidate = {
+      enabled: input.enabled,
+      cronExpression: input.cronExpression,
+      timeZone: input.timeZone,
+      targetCount: input.targetCount,
+      classificationTargetCount: input.classificationTargetCount,
+    };
+    const proposedSchedules = existing
+      ? existingSchedules.map((schedule) => schedule.id === existing.id ? candidate : schedule)
+      : [...existingSchedules, candidate];
+    validateQuota?.(proposedSchedules);
+
+    const now = new Date();
+    const values = {
+      xAccountId: input.xAccountId,
+      userId: input.userId,
+      enabled: input.enabled,
+      cronExpression: input.cronExpression,
+      timeZone: input.timeZone,
+      targetCount: input.targetCount,
+      classificationTargetCount: input.classificationTargetCount,
+      nextRunAt: input.enabled ? input.nextRunAt : null,
+      lastEvaluatedAt: null,
+      updatedAt: now,
+    };
+    const returning = {
+      id: schema.collectionSchedule.id,
+      xAccountId: schema.collectionSchedule.xAccountId,
+      enabled: schema.collectionSchedule.enabled,
+      cronExpression: schema.collectionSchedule.cronExpression,
+      timeZone: schema.collectionSchedule.timeZone,
+      targetCount: schema.collectionSchedule.targetCount,
+      classificationTargetCount: schema.collectionSchedule.classificationTargetCount,
+      nextRunAt: schema.collectionSchedule.nextRunAt,
+      lastRunAt: schema.collectionSchedule.lastRunAt,
+    };
+    const [schedule] = existing
+      ? await tx
+        .update(schema.collectionSchedule)
+        .set(values)
+        .where(and(
+          eq(schema.collectionSchedule.id, existing.id),
+          eq(schema.collectionSchedule.xAccountId, input.xAccountId),
+          eq(schema.collectionSchedule.userId, input.userId),
+        ))
+        .returning(returning)
+      : await tx
+        .insert(schema.collectionSchedule)
+        .values(values)
+        .returning(returning);
     return schedule ?? null;
+  });
+}
+
+export async function deleteCollectionScheduleForUser(
+  db: DatabaseClient,
+  input: { userId: string; xAccountId: string; scheduleId: string },
+): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const [account] = await tx
+      .select({ id: schema.xAccount.id })
+      .from(schema.xAccount)
+      .where(and(
+        eq(schema.xAccount.id, input.xAccountId),
+        eq(schema.xAccount.userId, input.userId),
+        eq(schema.xAccount.status, "CONNECTED"),
+      ))
+      .for("update")
+      .limit(1);
+    if (!account) return false;
+
+    const [deleted] = await tx
+      .delete(schema.collectionSchedule)
+      .where(and(
+        eq(schema.collectionSchedule.id, input.scheduleId),
+        eq(schema.collectionSchedule.xAccountId, input.xAccountId),
+        eq(schema.collectionSchedule.userId, input.userId),
+      ))
+      .returning({ id: schema.collectionSchedule.id });
+    return Boolean(deleted);
   });
 }
 
@@ -244,6 +332,7 @@ export async function listDueCollectionSchedules(
   return db
     .select({
       userId: schema.collectionSchedule.userId,
+      scheduleId: schema.collectionSchedule.id,
       xAccountId: schema.collectionSchedule.xAccountId,
       cronExpression: schema.collectionSchedule.cronExpression,
       timeZone: schema.collectionSchedule.timeZone,
@@ -276,6 +365,7 @@ export async function deferDueCollectionSchedule(
   db: DatabaseClient,
   input: {
     userId: string;
+    scheduleId: string;
     xAccountId: string;
     expectedNextRunAt: Date;
     cronExpression: string;
@@ -296,6 +386,7 @@ export async function deferDueCollectionSchedule(
       updatedAt: sql`now()`,
     })
     .where(and(
+      eq(schema.collectionSchedule.id, input.scheduleId),
       eq(schema.collectionSchedule.xAccountId, input.xAccountId),
       eq(schema.collectionSchedule.userId, input.userId),
       eq(schema.collectionSchedule.enabled, true),
@@ -306,7 +397,7 @@ export async function deferDueCollectionSchedule(
       eq(schema.collectionSchedule.classificationTargetCount, input.classificationTargetCount),
       sql`${schema.collectionSchedule.nextRunAt} <= now()`,
     ))
-    .returning({ xAccountId: schema.collectionSchedule.xAccountId });
+    .returning({ id: schema.collectionSchedule.id });
   return Boolean(schedule);
 }
 
@@ -689,6 +780,7 @@ export async function beginDurableCollectionRun(
     leaseDurationMs: number;
     scheduled?: {
       userId: string;
+      scheduleId: string;
       expectedNextRunAt: Date;
       cronExpression: string;
       timeZone: string;
@@ -752,6 +844,7 @@ async function beginDurableAccountRun(
     phase?: "COLLECTING" | "CLASSIFYING";
     scheduled?: {
       userId: string;
+      scheduleId: string;
       expectedNextRunAt: Date;
       cronExpression: string;
       timeZone: string;
@@ -782,6 +875,7 @@ async function beginDurableAccountRun(
             updatedAt: sql`now()`,
           })
           .where(and(
+            eq(schema.collectionSchedule.id, input.scheduled.scheduleId),
             eq(schema.collectionSchedule.xAccountId, input.xAccountId),
             eq(schema.collectionSchedule.userId, input.scheduled.userId),
             eq(schema.collectionSchedule.enabled, true),
@@ -792,7 +886,7 @@ async function beginDurableAccountRun(
             eq(schema.collectionSchedule.classificationTargetCount, input.scheduled.classificationTargetCount),
             sql`${schema.collectionSchedule.nextRunAt} <= ${now}`,
           ))
-          .returning({ xAccountId: schema.collectionSchedule.xAccountId });
+          .returning({ id: schema.collectionSchedule.id });
         if (!claimedSchedule) throw new ScheduledCollectionSkippedError();
 
         const [rateGate] = await tx

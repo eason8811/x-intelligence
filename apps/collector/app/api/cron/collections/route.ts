@@ -68,6 +68,7 @@ export async function POST(request: Request): Promise<Response> {
 
       const deferSchedule = () => deferDueCollectionSchedule(connection.db, {
         userId: schedule.userId,
+        scheduleId: schedule.scheduleId,
         xAccountId: schedule.xAccountId,
         expectedNextRunAt,
         cronExpression: schedule.cronExpression,
@@ -106,6 +107,7 @@ export async function POST(request: Request): Promise<Response> {
         leaseDurationMs: collectionLeaseMs,
         scheduled: {
           userId: schedule.userId,
+          scheduleId: schedule.scheduleId,
           expectedNextRunAt,
           cronExpression: schedule.cronExpression,
           timeZone: schedule.timeZone,

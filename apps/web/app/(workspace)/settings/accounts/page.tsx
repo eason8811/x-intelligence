@@ -1,7 +1,7 @@
 import { ArrowLeft } from "lucide-react";
 import {
-  getCollectionScheduleForUser,
   getXAccountClassificationCounts,
+  listCollectionSchedulesForUser,
   listXAccountsForUser,
 } from "@x-intelligence/db";
 import { HydrationSafeEffect, HydrationSafeEffects } from "@/components/hydration-safe-effect";
@@ -35,11 +35,11 @@ export default async function XAccountsPage() {
         classificationCounts: account.status === "CONNECTED"
           ? await getXAccountClassificationCounts(database.db, account.id)
           : null,
-        schedule: account.status === "CONNECTED"
-          ? await getCollectionScheduleForUser(database.db, user.id, account.id)
-          : null,
+        schedules: account.status === "CONNECTED"
+          ? await listCollectionSchedulesForUser(database.db, user.id, account.id)
+          : [],
       })))
-    : accounts.map((account) => ({ ...account, classificationCounts: null, schedule: null }));
+    : accounts.map((account) => ({ ...account, classificationCounts: null, schedules: [] }));
 
   return (
     <section className="flex flex-col gap-7">
@@ -115,7 +115,7 @@ export default async function XAccountsPage() {
                     <XAccountCollectButton accountId={account.id} />
                     <XAccountScheduleControls
                       accountId={account.id}
-                      initialSchedule={account.schedule}
+                      initialSchedules={account.schedules ?? []}
                     />
                     {account.classificationCounts ? (
                       <div className="flex w-full flex-col items-start gap-2 border-t pt-4">

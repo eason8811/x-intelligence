@@ -2119,3 +2119,13 @@ Collector 配置了 Vercel Schedules 静态 dispatcher，每 15 分钟读取 Neo
 Dashboard 展示本月 attempt 用量、上限和剩余量。当前额度由服务端数据库字段配置，尚无用户自助或管理 UI；`NULL` 默认值保证现有账号继续不限量。增量 migration 为 `packages/db/drizzle/0014_huge_cassandra_nova.sql`。执行 0014 前不得部署依赖该字段的 Web/Collector 版本。
 
 本地已通过 DB、Collector、Web 类型检查与 lint、Drizzle migration 一致性检查，以及 Collector/Web production build 和 `git diff --check`。未运行测试、未连接生产 Neon、未执行 migration 或部署。下一步在 Neon 应用 migration 0014，再部署 Web 与 Collector；随后用测试账号设置较小额度验证 HTTP 429、部分批次停止、未启动帖子状态恢复，以及额度恢复为 `NULL` 后正常继续。
+
+## 每个 X 账号的多自动采集计划（2026-12-31）
+
+账号现在可维护多个独立自动采集计划。计划表使用 UUID `id`，保留原有计划记录并移除 `x_account_id` 唯一约束。每个计划仍限制为至少 15 分钟、每次采集 1–60 条、分类 0–25 条；计划的启用/暂停、CRON、时区和数量都能独立编辑或删除。
+
+同一 X 账号的已启用计划共享每 15 分钟平均 60 条采集与 25 条分类额度。服务端按每条计划的 `每次数量 × 15 ÷ CRON 平均间隔分钟数` 计算；平均间隔取接下来 40 个 CRON 触发点之间的 39 个间隔，并用 BigInt 分数累加后做额度校验。整数剩余额度向下取整。保存操作在锁定所属 `x_account` 行后读取当前计划并验证，再写入或更新，串行化同账号并发保存；删除也使用同一账号行锁。用户级自动启动 15 分钟门槛保持不变。
+
+账号页使用表格显示运行状态、频率、每次采集/分类数量、下次运行时间，并在次级信息中展示时区和上次运行时间。创建/编辑使用 Animate UI Alert Dialog；删除使用 Animate UI Dialog。简单设置用可读频率下拉框，高级设置用五段 CRON 掩码、数字输入、IANA 时区和最多 5 次运行预览。共享额度显示按每 15 分钟的平均用量和向下取整的剩余额度。
+
+增量 migration 为 `packages/db/drizzle/0015_workable_the_renegades.sql`：为现有计划补 UUID 主键并建立账号索引。DB、Collector、Web 类型检查与 lint、Drizzle migration 一致性检查、Collector/Web production build 和 `git diff --check` 均通过；未运行测试、未连接生产 Neon、未执行 migration、未部署，也未做浏览器视觉与真实调度验收。部署前先在 Neon 应用 0015，再部署 Web 和 Collector；部署后验证旧计划保留、同账号多计划 CRUD、共享额度边界、CRON 预览和到期计划按各自 ID 认领。

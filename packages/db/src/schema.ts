@@ -273,8 +273,9 @@ export const collectionAccountLock = pgTable(
 export const collectionSchedule = pgTable(
   "collection_schedule",
   {
+    id: uuid("id").defaultRandom().primaryKey(),
     xAccountId: text("x_account_id")
-      .primaryKey()
+      .notNull()
       .references(() => xAccount.id, { onDelete: "cascade" }),
     userId: text("user_id")
       .notNull()
@@ -292,6 +293,7 @@ export const collectionSchedule = pgTable(
     updatedAt: time("updated_at").notNull().defaultNow(),
   },
   (t) => [
+    index("collection_schedule_account_idx").on(t.xAccountId),
     index("collection_schedule_due_idx").on(t.enabled, t.nextRunAt),
     index("collection_schedule_user_idx").on(t.userId),
     check(
