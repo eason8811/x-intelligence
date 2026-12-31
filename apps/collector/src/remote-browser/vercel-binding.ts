@@ -28,6 +28,9 @@ const sessionLifetimeMs = 15 * 60 * 1000;
 const bootstrapTimeoutMs = 10 * 60 * 1000;
 const browserPath = "/vercel/.cache/ms-playwright";
 const appPath = "/vercel/x-intelligence-binding";
+const relaySessionPath = "/vercel/.local/state/screen-relay/default/session.json";
+const viewerGrantPath = `${appPath}/viewer-grant.json`;
+const viewerGrantScriptPath = `${appPath}/viewer-grant.cjs`;
 const activeStatuses = [
   "STARTING",
   "READY",
@@ -190,25 +193,76 @@ exec screen-relay run -- node "$app_dir/browser-agent.cjs"
 `;
 }
 
-function parseViewerUrl(output: string, expectedOrigin: string): string {
-  const candidates = output.match(/https:\/\/[^\s"'<>]+/g) ?? [];
-  for (const candidate of candidates) {
-    const cleaned = candidate.replace(/[),.;]+$/, "");
-    try {
-      const url = new URL(cleaned);
-      const validFragment = /^#(?:token|join)=[A-Za-z0-9_-]{16,}$/.test(url.hash);
-      if (
-        url.protocol === "https:" &&
-        url.origin === expectedOrigin &&
-        url.pathname === "/" &&
-        !url.search &&
-        validFragment
-      ) return url.toString();
-    } catch {
-      // Try the next output line; never return an unvalidated control URL.
-    }
+function isViewerOrigin(value: string): boolean {
+  try {
+    const url = new URL(value);
+    if (url.origin !== value || url.pathname !== "/" || url.search || url.hash) return false;
+    return url.protocol === "https:" ||
+      url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname);
+  } catch {
+    return false;
   }
-  throw new VercelBindingError("VIEWER_START_FAILED", 502);
+}
+
+function viewerGrantScriptSource(): string {
+  return String.raw`const fs = require("node:fs");
+
+async function main() {
+  try {
+    const session = JSON.parse(fs.readFileSync("${relaySessionPath}", "utf8"));
+    if (typeof session.tokenFile !== "string") throw new Error();
+    const hostToken = fs.readFileSync(session.tokenFile, "utf8").trim();
+    if (!/^[0-9a-f]{64}$/.test(hostToken)) throw new Error();
+    const response = await fetch("http://127.0.0.1:${desktopPort}/grants/control?ttl=900", {
+      method: "POST",
+      headers: { authorization: "Bearer " + hostToken },
+    });
+    if (!response.ok) throw new Error();
+    const grant = await response.json();
+    if (grant.scope !== "control" || !/^[0-9a-f]{64}$/.test(grant.token) || grant.expires_in !== 900) throw new Error();
+    fs.writeFileSync("${viewerGrantPath}", JSON.stringify({ token: grant.token, expiresIn: grant.expires_in }), { mode: 0o600, flag: "wx" });
+    process.stdout.write("VIEWER_GRANT_READY\n");
+  } catch {
+    process.stderr.write("VIEWER_GRANT_FAILED\n");
+    process.exitCode = 1;
+  }
+}
+
+void main();
+`;
+}
+
+async function createViewerGrant(sandbox: Sandbox): Promise<{ token: string; expiresAt: string }> {
+  const result = await sandbox.runCommand({
+    cmd: "node",
+    args: [viewerGrantScriptPath],
+    timeoutMs: 10_000,
+  });
+  if (result.exitCode !== 0) throw new VercelBindingError("VIEWER_START_FAILED", 502);
+
+  try {
+    const buffer = await sandbox.readFileToBuffer({ path: viewerGrantPath });
+    if (!buffer) throw new Error();
+    const parsed: unknown = JSON.parse(buffer.toString("utf8"));
+    if (
+      parsed === null || typeof parsed !== "object" || Array.isArray(parsed) ||
+      typeof (parsed as Record<string, unknown>).token !== "string" ||
+      !/^[0-9a-f]{64}$/.test((parsed as Record<string, string>).token) ||
+      (parsed as Record<string, unknown>).expiresIn !== 900
+    ) throw new Error();
+    return {
+      token: (parsed as Record<string, string>).token,
+      expiresAt: new Date(Date.now() + 900_000).toISOString(),
+    };
+  } catch {
+    throw new VercelBindingError("VIEWER_START_FAILED", 502);
+  } finally {
+    await sandbox.runCommand({
+      cmd: "rm",
+      args: ["-f", viewerGrantPath, viewerGrantScriptPath],
+      timeoutMs: 5_000,
+    }).catch(() => undefined);
+  }
 }
 
 function getInternalToken(request: Request): boolean {
@@ -332,7 +386,10 @@ async function expireUserBindings(db: Db, userId: string): Promise<void> {
   }
 }
 
-async function startBinding(userId: string): Promise<{ bindingId: string; viewerUrl: string }> {
+async function startBinding(
+  userId: string,
+  viewerOrigin: string,
+): Promise<{ bindingId: string; viewerOrigin: string; viewerGrantToken: string; viewerGrantExpiresAt: string }> {
   const connection = createConnection();
   const bindingId = randomUUID();
   const name = bindingSandboxName(bindingId);
@@ -371,7 +428,7 @@ async function startBinding(userId: string): Promise<{ bindingId: string; viewer
     }
 
     const image = process.env.X_BINDING_SANDBOX_IMAGE?.trim() ||
-      "vercel-labs/screen-relay/sandbox-desktop:latest";
+      "vercel-labs/screen-relay/sandbox-desktop:0.1.3";
     sandbox = await Sandbox.create({
       name,
       image,
@@ -384,16 +441,24 @@ async function startBinding(userId: string): Promise<{ bindingId: string; viewer
     await sandbox.writeFiles([
       { path: `${appPath}/browser-agent.cjs`, content: browserAgentSource(), mode: 0o600 },
       { path: `${appPath}/bootstrap.sh`, content: bootstrapSource(), mode: 0o700 },
+      { path: viewerGrantScriptPath, content: viewerGrantScriptSource(), mode: 0o600 },
     ]);
 
     const domain = sandbox.domain(desktopPort);
+    const relayOrigin = new URL(domain).origin;
     const relay = await sandbox.runCommand({
-      cmd: "screen-relay",
-      args: ["up", "-d", "--public", domain],
+      cmd: "sh",
+      args: [
+        "-c",
+        "screen-relay up -d --public \"$1\" --allow-origin \"$2\" >/dev/null 2>&1",
+        "screen-relay-up",
+        domain,
+        viewerOrigin,
+      ],
       timeoutMs: 45_000,
     });
     if (relay.exitCode !== 0) throw new VercelBindingError("VIEWER_START_FAILED", 502);
-    const viewerUrl = parseViewerUrl(`${await relay.stdout()}\n${await relay.stderr()}`, new URL(domain).origin);
+    const viewerGrant = await createViewerGrant(sandbox);
 
     const token = bridgeToken(bindingId);
     const bootstrap = await sandbox.runCommand({
@@ -411,7 +476,12 @@ async function startBinding(userId: string): Promise<{ bindingId: string; viewer
       timeoutMs: bootstrapTimeoutMs,
     });
     void bootstrap;
-    return { bindingId, viewerUrl };
+    return {
+      bindingId,
+      viewerOrigin: relayOrigin,
+      viewerGrantToken: viewerGrant.token,
+      viewerGrantExpiresAt: viewerGrant.expiresAt,
+    };
   } catch (error) {
     if (recordCreated) {
       let cleanupComplete = false;
@@ -668,7 +738,7 @@ function isUniqueConflict(error: unknown): boolean {
 export async function handleVercelBindingRequest(
   request: Request,
   action: "start" | "status" | "check" | "confirm" | "cancel",
-  input: { userId: string; bindingId?: string },
+  input: { userId: string; bindingId?: string; viewerOrigin?: string },
 ): Promise<Response> {
   if (!getInternalToken(request)) {
     return Response.json({ code: "UNAUTHENTICATED" }, { status: 401 });
@@ -682,8 +752,11 @@ export async function handleVercelBindingRequest(
     "referrer-policy": "no-referrer",
   };
   if (action === "start") {
+    if (!input.viewerOrigin || !isViewerOrigin(input.viewerOrigin)) {
+      return Response.json({ code: "INVALID_REQUEST" }, { status: 400, headers });
+    }
     try {
-      const result = await startBinding(input.userId);
+      const result = await startBinding(input.userId, input.viewerOrigin);
       return Response.json(result, { status: 201, headers });
     } catch (error) {
       const bindingError = error instanceof VercelBindingError

@@ -9,6 +9,7 @@ export default defineConfig([
     "**/node_modules/**",
     "**/next-env.d.ts",
     "**/drizzle/meta/**",
+    "apps/web/public/remote-browser/viewer.js",
   ]),
   ...nextVitals.map((config) => ({
     ...config,

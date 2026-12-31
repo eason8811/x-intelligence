@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { Maximize2, Minimize2 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
 type BindingPhase =
@@ -22,7 +23,14 @@ type BindingPhase =
 
 interface BindingStartResponse {
   bindingId: string;
-  viewerUrl: string;
+  viewerOrigin: string;
+  viewerGrantToken: string;
+  viewerGrantExpiresAt: string;
+}
+
+interface RemoteViewerGrant {
+  origin: string;
+  token: string;
 }
 
 interface BindingActionResponse {
@@ -53,6 +61,7 @@ const errorMessages: Record<string, string> = {
   SERVER_CONFIGURATION_MISSING: "服务端绑定配置不完整，请联系管理员。",
   X_ACCOUNT_SAVE_FAILED: "账号会话未能安全保存，请重试。",
   BINDING_EXPIRED: "绑定会话已超时，请重新启动。",
+  VIEWER_FULLSCREEN_UNAVAILABLE: "当前浏览器不支持全屏显示。",
   CANCELLED: "已取消绑定。",
 };
 
@@ -90,10 +99,20 @@ export function XAccountBinding() {
   const router = useRouter();
   const [phase, setPhase] = useState<BindingPhase>("idle");
   const [bindingId, setBindingId] = useState<string | null>(null);
-  const [viewerUrl, setViewerUrl] = useState<string | null>(null);
+  const [viewerGrant, setViewerGrant] = useState<RemoteViewerGrant | null>(null);
+  const [isViewerFullscreen, setIsViewerFullscreen] = useState(false);
   const [username, setUsername] = useState<string | null>(null);
   const [code, setCode] = useState<string | null>(null);
   const [accountConnected, setAccountConnected] = useState(false);
+  const viewerContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const syncFullscreen = () => {
+      setIsViewerFullscreen(document.fullscreenElement === viewerContainerRef.current);
+    };
+    document.addEventListener("fullscreenchange", syncFullscreen);
+    return () => document.removeEventListener("fullscreenchange", syncFullscreen);
+  }, []);
 
   const pollStartingBinding = useCallback(async (id: string) => {
     try {
@@ -104,11 +123,11 @@ export function XAccountBinding() {
       } else if (result.status === "FAILED" || result.status === "CANCELLED") {
         setCode(result.code ?? (result.status === "FAILED" ? "BROWSER_UNAVAILABLE" : "CANCELLED"));
         setPhase(result.status);
-        setViewerUrl(null);
+        setViewerGrant(null);
       } else if (result.status === "CLEANUP_FAILED") {
         setCode(result.code ?? "BINDING_CLEANUP_FAILED");
         setPhase("CLEANUP_FAILED");
-        setViewerUrl(null);
+        setViewerGrant(null);
       }
     } catch (error) {
       setCode(error instanceof Error ? error.message : "BINDING_SERVICE_UNAVAILABLE");
@@ -132,7 +151,7 @@ export function XAccountBinding() {
   const start = useCallback(async () => {
     setPhase("STARTING");
     setBindingId(null);
-    setViewerUrl(null);
+    setViewerGrant(null);
     setUsername(null);
     setCode(null);
     setAccountConnected(false);
@@ -155,12 +174,15 @@ export function XAccountBinding() {
         throw new Error(responseCode(payload));
       }
       if (!isObject(payload) ||
-        typeof payload.bindingId !== "string" || typeof payload.viewerUrl !== "string") {
+        typeof payload.bindingId !== "string" ||
+        typeof payload.viewerOrigin !== "string" ||
+        typeof payload.viewerGrantToken !== "string" ||
+        typeof payload.viewerGrantExpiresAt !== "string") {
         throw new Error(responseCode(payload));
       }
       const result = payload as unknown as BindingStartResponse;
       setBindingId(result.bindingId);
-      setViewerUrl(result.viewerUrl);
+      setViewerGrant({ origin: result.viewerOrigin, token: result.viewerGrantToken });
     } catch (error) {
       setCode(error instanceof Error ? error.message : "BINDING_SERVICE_UNAVAILABLE");
       setPhase("error");
@@ -190,7 +212,7 @@ export function XAccountBinding() {
       const result = await bindingAction(bindingId, "confirm");
       setUsername(result.username ?? username);
       setAccountConnected(true);
-      setViewerUrl(null);
+      setViewerGrant(null);
       setPhase(result.status === "CLEANUP_FAILED" ? "CLEANUP_FAILED" : "COMPLETED");
       if (result.status === "CLEANUP_FAILED") setCode("BINDING_CLEANUP_FAILED");
       router.refresh();
@@ -206,7 +228,7 @@ export function XAccountBinding() {
     setCode(null);
     try {
       const result = await bindingAction(bindingId, "cancel");
-      setViewerUrl(null);
+      setViewerGrant(null);
       if (result.status === "COMPLETED") {
         setAccountConnected(true);
         setPhase("COMPLETED");
@@ -225,8 +247,27 @@ export function XAccountBinding() {
   }, [bindingId, router]);
 
   const busy = ["STARTING", "CHECKING", "CONFIRMING", "CANCELLING"].includes(phase);
-  const canOpenViewer = viewerUrl && ["STARTING", "READY", "CHECKED"].includes(phase);
+  const canShowViewer = viewerGrant && [
+    "STARTING", "READY", "CHECKING", "CHECKED", "CONFIRMING", "CANCELLING",
+  ].includes(phase);
+  const viewerHref = viewerGrant
+    ? `/api/x-accounts/bindings/viewer?origin=${encodeURIComponent(viewerGrant.origin)}#${new URLSearchParams({
+      token: viewerGrant.token,
+      scope: "control",
+    }).toString()}`
+    : null;
   const message = code ? (errorMessages[code] ?? "绑定过程未完成，请检查远程浏览器状态后重试。") : null;
+
+  const toggleViewerFullscreen = useCallback(async () => {
+    const container = viewerContainerRef.current;
+    if (!container) return;
+    try {
+      if (document.fullscreenElement === container) await document.exitFullscreen();
+      else await container.requestFullscreen();
+    } catch {
+      setCode("VIEWER_FULLSCREEN_UNAVAILABLE");
+    }
+  }, []);
 
   return (
     <div className="flex flex-col gap-4">
@@ -235,16 +276,6 @@ export function XAccountBinding() {
           <Button type="button" onClick={() => void start()}>
             {phase === "COMPLETED" ? "再次绑定 X 账号" : "启动远程浏览器"}
           </Button>
-        ) : null}
-        {canOpenViewer ? (
-          <a
-            className={buttonVariants({ variant: "outline" })}
-            href={viewerUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            在新标签页打开远程 X
-          </a>
         ) : null}
         {phase === "READY" || phase === "CHECKED" ? (
           <Button type="button" variant="secondary" onClick={() => void check()} disabled={busy}>
@@ -279,14 +310,43 @@ export function XAccountBinding() {
                                 "绑定状态"}
             </CardTitle>
             <CardDescription>
-              {phase === "STARTING" ? "远程浏览器准备好后，点击“在新标签页打开远程 X”。" :
-                phase === "READY" ? "在新标签页中完成 X 登录并进入首页，然后返回此页点击“检查登录”。登录密码和验证码由你直接输入到 X 页面，不会发送给应用。" :
+              {phase === "STARTING" ? "远程浏览器正在准备，画面会直接显示在这里。" :
+                phase === "READY" ? "在下方远程浏览器中完成 X 登录并进入首页，然后点击“检查登录”。登录密码和验证码由你直接输入到 X 页面，不会发送给应用。" :
                   phase === "CHECKED" ? "确认后，服务端会复核当前账号，将会话以 AES-GCM 加密后写入数据库，并销毁临时 Sandbox。" :
                     phase === "COMPLETED" ? "账号会话已加密保存。首次采集请使用账号页中的采集操作。" :
                       phase === "CLEANUP_FAILED" ? "绑定信息已保存。你可以重试清理，或开始新绑定时由服务端再次清理。" :
                         "此绑定使用独立临时 Sandbox；关闭此页面不会自动结束会话，会话最多保留 15 分钟。"}
             </CardDescription>
           </CardHeader>
+          {canShowViewer && viewerHref ? (
+            <CardContent>
+              <div
+                ref={viewerContainerRef}
+                className={isViewerFullscreen
+                  ? "fixed inset-0 z-[100] overflow-hidden rounded-none border-0 bg-black"
+                  : "relative aspect-video w-full overflow-hidden rounded-lg border bg-black"}
+              >
+                <iframe
+                  title="远程 X 登录浏览器"
+                  src={viewerHref}
+                  className="absolute inset-0 h-full w-full border-0"
+                  referrerPolicy="no-referrer"
+                  allow="autoplay"
+                />
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="icon"
+                  className="absolute right-3 top-3 z-10"
+                  aria-label={isViewerFullscreen ? "退出全屏" : "全屏显示登录画面"}
+                  title={isViewerFullscreen ? "退出全屏" : "全屏显示登录画面"}
+                  onClick={() => void toggleViewerFullscreen()}
+                >
+                  {isViewerFullscreen ? <Minimize2 /> : <Maximize2 />}
+                </Button>
+              </div>
+            </CardContent>
+          ) : null}
           {message ? (
             <CardContent>
               <Alert variant={accountConnected ? "default" : "destructive"}>

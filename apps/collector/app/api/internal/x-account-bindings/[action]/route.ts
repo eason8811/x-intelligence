@@ -27,6 +27,9 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
   if (typeof value.userId !== "string") {
     return Response.json({ code: "INVALID_REQUEST" }, { status: 400 });
   }
+  if (action === "start" && typeof value.viewerOrigin !== "string") {
+    return Response.json({ code: "INVALID_REQUEST" }, { status: 400 });
+  }
   if (action !== "start" && typeof value.bindingId !== "string") {
     return Response.json({ code: "BINDING_NOT_FOUND" }, { status: 404 });
   }
@@ -34,5 +37,6 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
   return handleVercelBindingRequest(request, action as "start" | "status" | "check" | "confirm" | "cancel", {
     userId: value.userId,
     ...(typeof value.bindingId === "string" ? { bindingId: value.bindingId } : {}),
+    ...(typeof value.viewerOrigin === "string" ? { viewerOrigin: value.viewerOrigin } : {}),
   });
 }

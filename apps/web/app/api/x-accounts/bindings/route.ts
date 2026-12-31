@@ -6,19 +6,25 @@ export const maxDuration = 60;
 
 interface BindingStartResponse {
   bindingId: string;
-  viewerUrl: string;
+  viewerOrigin: string;
+  viewerGrantToken: string;
+  viewerGrantExpiresAt: string;
 }
 
 function isBindingStartResponse(value: unknown): value is BindingStartResponse {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const response = value as Record<string, unknown>;
   if (typeof response.bindingId !== "string" || !/^[0-9a-f-]{36}$/i.test(response.bindingId)) return false;
-  if (typeof response.viewerUrl !== "string") return false;
+  if (typeof response.viewerOrigin !== "string" ||
+      typeof response.viewerGrantToken !== "string" ||
+      typeof response.viewerGrantExpiresAt !== "string") return false;
   try {
-    const url = new URL(response.viewerUrl);
-    return url.protocol === "https:" && url.hostname.endsWith(".vercel.run") &&
-      url.pathname === "/" && !url.search &&
-      /^#(?:token|join)=[A-Za-z0-9_-]{16,}$/.test(url.hash);
+    const url = new URL(response.viewerOrigin);
+    const expiresAt = Date.parse(response.viewerGrantExpiresAt);
+    return url.protocol === "https:" && /^sb-[a-z0-9-]+\.vercel\.run$/i.test(url.hostname) &&
+      url.origin === response.viewerOrigin && url.pathname === "/" && !url.search && !url.hash &&
+      /^[0-9a-f]{64}$/.test(response.viewerGrantToken) &&
+      Number.isFinite(expiresAt) && expiresAt > Date.now() && expiresAt <= Date.now() + 960_000;
   } catch {
     return false;
   }
@@ -49,7 +55,7 @@ export async function POST(request: Request): Promise<Response> {
         authorization: `Bearer ${internalToken}`,
         "content-type": "application/json",
       },
-      body: JSON.stringify({ userId: session.user.id }),
+      body: JSON.stringify({ userId: session.user.id, viewerOrigin: new URL(request.url).origin }),
       cache: "no-store",
       signal: AbortSignal.timeout(55_000),
     });

@@ -7,6 +7,9 @@ const config: NextConfig = {
     "@x-intelligence/x",
     "@x-intelligence/classifier",
   ],
+  outputFileTracingIncludes: {
+    "/api/x-accounts/bindings/viewer": ["./src/remote-browser/viewer-template.html"],
+  },
   images: {
     remotePatterns: [{ protocol: "https", hostname: "pbs.twimg.com" }],
   },
