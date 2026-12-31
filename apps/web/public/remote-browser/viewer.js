@@ -293,7 +293,7 @@ var relayViewer = (() => {
     const fragmentScope = new URLSearchParams(location.hash.slice(1)).get("scope");
     access = fragmentScope === "watch" ? "watch" : fragmentScope === "control" ? "control" : "owner";
     if (fragmentToken !== null) {
-      history.replaceState(null, "", location.pathname + location.search);
+      history.replaceState(null, "", location.origin + location.pathname + location.search);
       if (validToken(fragmentToken) && trustedPage) accessToken = document.querySelector("#access-token").value = fragmentToken;
     }
   }
