@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent } from "react";
 import { CalendarClock, Pencil, Plus, Trash2 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
@@ -34,6 +34,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Switch } from "@/components/ui/switch";
+import { Skeleton } from "@/components/ui/skeleton";
 import { HydrationSafeEffect } from "@/components/hydration-safe-effect";
 
 interface ScheduleValue {
@@ -80,6 +81,17 @@ const targetChoices = [5, 10, 20, 35, 50, 60];
 const classificationChoices = [0, 5, 10, 15, 20, 25];
 const cronPartLabels = ["分", "时", "日", "月", "周"];
 const cronPartDescriptions = ["分钟", "小时", "日", "月份", "星期"];
+const cronPartMasks = ["*/15", "*", "*", "*", "*"];
+
+function cronMaskSuffix(value: string, mask: string): string {
+  if (!value) return mask;
+  const token = "(?:\\*|\\d+(?:-\\d+)?)(?:/\\d+)?";
+  if (new RegExp(`^(?:${token})(?:,(?:${token}))*$`).test(value)) return "";
+  if (mask.startsWith(value)) return mask.slice(value.length);
+  if (value.endsWith("/") || value.endsWith("-")) return "n";
+  if (value.endsWith(",")) return "*";
+  return "";
+}
 
 const errorMessages: Record<string, string> = {
   ACCOUNT_NOT_FOUND: "找不到这个已连接账号。",
@@ -138,7 +150,7 @@ function CronExpressionMask({
   onChange: (next: string) => void;
 }) {
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
-  const parts = value.split(" ").slice(0, 5);
+  const parts = value.trim().split(/\s+/).slice(0, 5);
   while (parts.length < 5) parts.push("");
 
   function updatePart(index: number, nextValue: string) {
@@ -148,22 +160,41 @@ function CronExpressionMask({
     onChange(nextParts.join(" "));
   }
 
+  function pasteExpression(event: ClipboardEvent<HTMLInputElement>) {
+    const pastedParts = event.clipboardData.getData("text").trim().split(/\s+/);
+    if (pastedParts.length !== 5 || pastedParts.some((part) => !/^[\d*/,-]{1,20}$/.test(part))) return;
+    event.preventDefault();
+    onChange(pastedParts.join(" "));
+    inputRefs.current[4]?.focus();
+  }
+
   return (
     <div
       role="group"
       aria-label="CRON 表达式"
-      className="grid grid-cols-5 gap-2 rounded-md border border-input bg-background p-2 shadow-xs"
+      className="grid h-11 grid-cols-5 overflow-hidden rounded-md border border-input bg-background shadow-xs transition-[color,box-shadow] focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50"
     >
       {parts.map((part, index) => (
-        <label key={cronPartLabels[index]} className="flex min-w-0 flex-col gap-1">
-          <span className="text-center text-[11px] font-medium text-muted-foreground">
+        <label
+          key={cronPartLabels[index]}
+          className={`relative flex min-w-0 items-center justify-center ${index < parts.length - 1 ? "border-r border-input" : ""}`}
+        >
+          <span className="pointer-events-none absolute top-0.5 text-[9px] font-medium leading-none text-muted-foreground/75">
             {cronPartLabels[index]}
+          </span>
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 pt-2 text-center font-mono text-sm leading-none whitespace-pre"
+          >
+            {part ? <span>{part}</span> : null}
+            <span className="text-muted-foreground/45">{cronMaskSuffix(part, cronPartMasks[index] ?? "*")}</span>
           </span>
           <Input
             ref={(element) => { inputRefs.current[index] = element; }}
             aria-label={cronPartDescriptions[index]}
             value={part}
             onChange={(event) => updatePart(index, event.target.value)}
+            onPaste={pasteExpression}
             onKeyDown={(event) => {
               if (event.key === " " || event.key === "ArrowRight" && event.currentTarget.selectionStart === event.currentTarget.value.length) {
                 event.preventDefault();
@@ -176,7 +207,7 @@ function CronExpressionMask({
             }}
             spellCheck={false}
             autoComplete="off"
-            className="h-9 min-w-0 px-1 text-center font-mono text-sm"
+            className="h-full min-w-0 rounded-none border-0 bg-transparent px-0.5 pt-3 text-center font-mono text-sm text-transparent caret-foreground selection:bg-transparent shadow-none outline-none focus-visible:border-transparent focus-visible:ring-0"
           />
         </label>
       ))}
@@ -638,38 +669,47 @@ export function XAccountScheduleControls({
               </FieldGroup>
 
               <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border bg-muted/20 p-3">
-                <div className="flex flex-col gap-1">
-                  <label htmlFor={`schedule-advanced-${accountId}`} className="text-sm font-medium">高级设置</label>
+                <label htmlFor={`schedule-advanced-${accountId}`} className="flex cursor-pointer select-none flex-col gap-1">
+                  <span className="text-sm font-medium">高级设置</span>
                   <p className="text-xs text-muted-foreground">编辑 CRON 五字段、时区和精确数量</p>
-                </div>
+                </label>
                 <Switch
                   id={`schedule-advanced-${accountId}`}
                   checked={draft.advanced}
                   onCheckedChange={setAdvanced}
                   aria-label="高级设置"
+                  className="cursor-pointer select-none"
                 />
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border p-3">
-                <div className="flex flex-col gap-1">
-                  <label htmlFor={`schedule-enabled-${accountId}`} className="text-sm font-medium">启用此计划</label>
+              <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border p-3 select-none">
+                <label htmlFor={`schedule-enabled-${accountId}`} className="flex cursor-pointer flex-col gap-1">
+                  <span className="text-sm font-medium">启用此计划</span>
                   <p className="text-xs text-muted-foreground">暂停的计划不占用共享运行额度</p>
-                </div>
+                </label>
                 <Switch
                   id={`schedule-enabled-${accountId}`}
                   checked={draft.enabled}
                   onCheckedChange={(enabled) => updateDraft({ enabled })}
                   aria-label="启用自动采集计划"
+                  className="cursor-pointer select-none"
                 />
               </div>
 
               <section aria-live="polite" className="rounded-lg border bg-muted/20 p-3">
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-sm font-medium">预计运行时间</h3>
-                  <span className="text-xs text-muted-foreground">最多显示 5 次 · {draft.timeZone || "时区待填写"}</span>
+                  <span className="text-xs text-muted-foreground">时区：{draft.timeZone || "待填写"}</span>
                 </div>
                 {previewLoading ? (
-                  <p className="text-sm text-muted-foreground">正在计算…</p>
+                  <div role="status" aria-label="正在计算预计运行时间" className="grid gap-x-4 gap-y-2 sm:grid-cols-2">
+                    {Array.from({ length: 5 }, (_, index) => (
+                      <div key={index} className="flex items-center gap-2">
+                        <Skeleton className="h-4 w-4 motion-reduce:animate-none" />
+                        <Skeleton className={`h-4 max-w-full ${index % 2 === 0 ? "w-36" : "w-28"} motion-reduce:animate-none`} />
+                      </div>
+                    ))}
+                  </div>
                 ) : previewError ? (
                   <p className="text-sm text-destructive">{previewError}</p>
                 ) : (
